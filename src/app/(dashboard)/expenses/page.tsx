@@ -46,11 +46,11 @@ const statusConfig: Record<string, { label: string; color: string; bg: string }>
 }
 
 const categories = [
-    'Office Rent', 'Electricity Bill', 'Internet Bill', 'Telephone Bills',
-    'Employee Snacks Bill', 'Office Supplies', 'Product Purchase', 'Courier Charges',
+    'Office Rent', 'Electricity Bill', 'Internet Bill', 'Telephone Bills', 'TalkFuze Bill',
+    'Employee Snacks Bill', 'Guest Snacks', 'Office Supplies', 'Product Purchase', 'Courier Charges',
     'Transport Bill', 'Travel and Transportation', 'Marketing', 'Advertising', 'Maintenance',
     'Salaries', 'Bonus & Commission', 'Taxes', 'Development', 'Subscriptions', 'Donations',
-    'Family', 'Personal', 'Miscellaneous', 'Customer Refund',
+    'Entertainment Bill', 'Family', 'Personal', 'Miscellaneous', 'Customer Refund',
 ]
 // Categories that require proof of payment (Fund/Method + Invoice ID) before an expense can be
 // saved — currently just refunds, since those move money back out without a vendor invoice to
