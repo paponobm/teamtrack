@@ -59,7 +59,58 @@ const REQUIRE_PROOF_CATEGORIES = ['Customer Refund']
 
 // Removed categoryOptions to use pure string categories
 
-const paymentMethods = ['bKash', 'Rocket', 'Nagad', 'Bank', 'Cash']
+const paymentMethods = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket', 'Nagad', 'Bank', 'Cash']
+
+// Income Hub's Source column: distinct color per source, and for 'Order Advance' entries the
+// specific gateway used (stashed in `note` as "Paid via <gateway>" by verify-advance/route.ts)
+// is surfaced too, so different bKash numbers/other gateways are visually distinguishable even
+// though they all share the one 'Order Advance' source value. Each exact gateway string (e.g.
+// "bKash - Personal(...)" vs "bKash - Merchant(...)") gets its own color via a hash into this
+// palette, rather than grouping every bKash number under one shared bKash color.
+const INCOME_SOURCE_COLORS: Record<string, string> = {
+    'Order Advance': '#0EA5E9',
+    'Product Sell': '#8B5CF6',
+    'Monthly_Budget': '#3B82F6',
+}
+// Maximally distinct colors first (not a hash) — assigned in the order each gateway is first
+// seen, so two similar-looking gateway names (e.g. two bKash numbers) never land on two shades
+// of the same hue the way a hash can. Cached across renders so a gateway keeps its color once
+// assigned, instead of shuffling as the income list changes.
+const INCOME_CHART_PALETTE = ['#E2136E', '#2563EB', '#F7941D', '#10B981', '#8C3494', '#F59E0B', '#6366F1', '#14B8A6', '#F97316', '#84CC16', '#EC4899', '#0EA5E9']
+const incomeGatewayColorCache = new Map<string, string>()
+function colorForGateway(gateway: string): string {
+    const cached = incomeGatewayColorCache.get(gateway)
+    if (cached) return cached
+    const color = INCOME_CHART_PALETTE[incomeGatewayColorCache.size % INCOME_CHART_PALETTE.length]
+    incomeGatewayColorCache.set(gateway, color)
+    return color
+}
+// The Amount column deliberately groups by provider (bKash, Rocket, Nagad, Bank, Cash) rather
+// than by the specific number — "bKash - Personal(...)", "bKash - Merchant(...)" and
+// "bKash - Boss(...)" are all still bKash money, so their amounts all share bKash's pink. Only
+// the Source badge (via colorForGateway above) tells the specific numbers apart.
+const INCOME_PROVIDER_COLORS: Record<string, string> = {
+    'bKash': '#E2136E',
+    'Rocket': '#8C3494',
+    'Nagad': '#F7941D',
+    'Bank': '#2563EB',
+    'Cash': '#10B981',
+}
+function colorForProvider(gateway: string): string | null {
+    const provider = Object.keys(INCOME_PROVIDER_COLORS).find(p => gateway.startsWith(p))
+    return provider ? INCOME_PROVIDER_COLORS[provider] : null
+}
+function getIncomeSourceDisplay(inc: { source: string | null; note: string | null }): { label: string; base: string; detail: string | null; color: string; amountColor: string } {
+    const base = inc.source || 'Other'
+    const gatewayMatch = base === 'Order Advance' ? inc.note?.match(/^Paid via (.+)$/) : null
+    if (gatewayMatch) {
+        const gateway = gatewayMatch[1]
+        const badgeColor = colorForGateway(gateway)
+        return { label: `${base} (${gateway})`, base, detail: gateway, color: badgeColor, amountColor: colorForProvider(gateway) || badgeColor }
+    }
+    const color = INCOME_SOURCE_COLORS[base] || '#6B7280'
+    return { label: base, base, detail: null, color, amountColor: color }
+}
 
 const filterTabs = [
     { key: 'all', label: 'All' },
@@ -149,6 +200,9 @@ export default function ExpensesPage() {
     const [activeTab, setActiveTab] = useState<'expenses' | 'income' | 'transactions' | 'categories' | 'budgets' | 'reports' | 'funds' | 'advance' | 'providentFund'>('expenses')
     const [funds, setFunds] = useState<{ id: string; name: string }[]>([])
     const [incomeSearchQuery, setIncomeSearchQuery] = useState('')
+    // Income Hub's own split: 'Order Advance' is auto-mirrored from verified Work Log advances
+    // (read-only here, no Add Income button), 'Cash' is everything manually recorded.
+    const [incomeSubTab, setIncomeSubTab] = useState<'advance' | 'cash'>('advance')
     // Bulk-approve pending expenses (Super Admin only)
     const [selectedIds, setSelectedIds] = useState<string[]>([])
     const [bulkApproving, setBulkApproving] = useState(false)
@@ -443,20 +497,39 @@ export default function ExpensesPage() {
     const verifiedAdvanceIncome = regularIncome.filter(e => e.source === 'Order Advance')
     const totalVerifiedAdvance = verifiedAdvanceIncome.reduce((s, e) => s + (Number(e.amount) || 0), 0)
 
-    // Settled Product Buys mirrored into `income` with source: 'Product Sell' (see
-    // PUT /api/payroll/salary-entries and migration 069_income_product_buy_link.sql) — same
-    // recovered-cost-as-revenue figure, surfaced here as its own card.
-    const productSellIncome = regularIncome.filter(e => e.source === 'Product Sell')
-    const totalProductSell = productSellIncome.reduce((s, e) => s + (Number(e.amount) || 0), 0)
-
     // Income tab cards — income-only figures, same card styling as Expenses.
     const incomeStatCards = [
         { label: 'Total Income', value: `৳${totalRealIncome.toLocaleString()}`, sub: `${regularIncome.length} entries`, color: '#10B981' },
         { label: 'Verified Advance', value: `৳${totalVerifiedAdvance.toLocaleString()}`, sub: `${verifiedAdvanceIncome.length} order(s)`, color: '#0EA5E9' },
-        { label: 'Product Sale', value: `৳${totalProductSell.toLocaleString()}`, sub: `${productSellIncome.length} sale(s)`, color: '#8B5CF6' },
     ]
 
-    const filteredIncome = regularIncome.filter(e => {
+    // Third card: running balance per specific account (e.g. "bKash - Personal(...)", "Rocket") —
+    // the bare account name, not prefixed by its source like the "Income by Source" chart below.
+    // Money in comes from income entries; money out is any *paid* expense recorded against that
+    // same account's Fund (Method) — pending/rejected expenses haven't actually left the account
+    // yet, so they don't net against it.
+    const incomeSourceTotals = (() => {
+        const breakdown: Record<string, { amount: number; color: string }> = {}
+        regularIncome.forEach(e => {
+            const { base, detail, color } = getIncomeSourceDisplay(e)
+            const label = detail || base
+            if (!breakdown[label]) breakdown[label] = { amount: 0, color }
+            breakdown[label].amount += (Number(e.amount) || 0)
+        })
+        expenses.forEach(e => {
+            if (e.payment_status !== 'paid' || !e.payment_method) return
+            if (!breakdown[e.payment_method]) breakdown[e.payment_method] = { amount: 0, color: colorForGateway(e.payment_method) }
+            breakdown[e.payment_method].amount -= (Number(e.amount) || 0)
+        })
+        return Object.entries(breakdown).sort((a, b) => b[1].amount - a[1].amount)
+    })()
+
+    // Cash = everything that isn't an auto-mirrored Order Advance (i.e. manually added income,
+    // plus Product Sell, which is likewise auto-mirrored but has no tab of its own here).
+    const cashIncome = regularIncome.filter(e => e.source !== 'Order Advance')
+    const incomeBySubTab = incomeSubTab === 'advance' ? verifiedAdvanceIncome : cashIncome
+
+    const filteredIncome = incomeBySubTab.filter(e => {
         if (!incomeSearchQuery) return true
         const q = incomeSearchQuery.toLowerCase()
         return (e.description || '').toLowerCase().includes(q) || (e.source || '').toLowerCase().includes(q)
@@ -583,7 +656,7 @@ export default function ExpensesPage() {
                             </button>
                         </>
                     )}
-                    {masterTab === 'income' && isAdmin && (
+                    {masterTab === 'income' && isAdmin && incomeSubTab === 'cash' && (
                         <button className="btn btn-sm" style={{ background: '#10B981', color: '#fff', border: 'none' }} onClick={() => { setIncomeForm(emptyIncomeForm); setShowIncomeModal(true) }}>
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
                             Add Income
@@ -1263,6 +1336,45 @@ export default function ExpensesPage() {
                                 <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>{s.sub}</div>
                             </div>
                         ))}
+                        <div className="card" style={{ padding: '16px 20px' }}>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginBottom: '6px' }}>Amount</div>
+                            {incomeSourceTotals.length === 0 ? (
+                                <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No income yet</div>
+                            ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '70px', overflowY: 'auto' }}>
+                                    {incomeSourceTotals.map(([src, { amount, color }]) => (
+                                        <div key={src} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '0.75rem' }}>
+                                            <span style={{ color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{src}</span>
+                                            <span style={{ fontWeight: 700, color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </motion.div>
+
+                    {/* Cash (manually recorded income, plus Product Sell) vs Order Advance
+                        (auto-mirrored from verified Work Log advances, read-only — no Add Income
+                        here) — same underline sub-nav visual pattern as the Expenses tab's own
+                        Overview/Budgets/Funds/... tab bar above. */}
+                    <motion.div variants={item} style={{ display: 'flex', gap: '24px', borderBottom: '1px solid var(--color-border-light)', marginBottom: '20px' }}>
+                        {([{ key: 'cash', label: 'Cash' }, { key: 'advance', label: 'Order Advance' }] as const).map(opt => (
+                            <button
+                                key={opt.key}
+                                onClick={() => setIncomeSubTab(opt.key)}
+                                style={{
+                                    background: 'none', border: 'none', padding: '0 0 10px 0',
+                                    fontSize: '0.9375rem', fontWeight: incomeSubTab === opt.key ? 600 : 500,
+                                    color: incomeSubTab === opt.key ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                                    cursor: 'pointer', position: 'relative'
+                                }}
+                            >
+                                {opt.label}
+                                {incomeSubTab === opt.key && (
+                                    <motion.div layoutId="incSubTab" style={{ position: 'absolute', bottom: '-1px', left: 0, right: 0, height: '2px', background: '#0070f3', borderRadius: '2px' }} />
+                                )}
+                            </button>
+                        ))}
                     </motion.div>
 
                     {/* Date Range Filter — shares dateRange/refDate/customStart/customEnd with
@@ -1330,20 +1442,22 @@ export default function ExpensesPage() {
                     </motion.div>
 
                     {/* Donut Chart: By Source — same visual pattern as the Expenses tab's "By
-                        Category" chart, grouping by income's own `source` field (verified
-                        advances land here as 'Order Advance', manually added income keeps
-                        whatever source it was given). */}
-                    {regularIncome.length > 0 && (
+                        Category" chart, grouping by getIncomeSourceDisplay's label (an 'Order
+                        Advance' entry splits out by its specific gateway, e.g. "Order Advance
+                        (bKash - Personal(...))", rather than lumping every advance into one
+                        slice regardless of which gateway received it), using that same helper's
+                        color so a slice always matches its pill color in the table below. */}
+                    {incomeBySubTab.length > 0 && (
                         <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
                             {(() => {
-                                const sourceBreakdown: Record<string, number> = {}
-                                regularIncome.forEach(e => {
-                                    const src = e.source || 'Other'
-                                    sourceBreakdown[src] = (sourceBreakdown[src] || 0) + (Number(e.amount) || 0)
+                                const sourceBreakdown: Record<string, { amount: number; color: string }> = {}
+                                incomeBySubTab.forEach(e => {
+                                    const { label, color } = getIncomeSourceDisplay(e)
+                                    if (!sourceBreakdown[label]) sourceBreakdown[label] = { amount: 0, color }
+                                    sourceBreakdown[label].amount += (Number(e.amount) || 0)
                                 })
-                                const sorted = Object.entries(sourceBreakdown).sort((a, b) => b[1] - a[1])
-                                const total = sorted.reduce((s, [, v]) => s + v, 0)
-                                const chartColors = ['#10B981', '#0EA5E9', '#2563EB', '#F59E0B', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316', '#6366F1', '#84CC16']
+                                const sorted = Object.entries(sourceBreakdown).sort((a, b) => b[1].amount - a[1].amount)
+                                const total = sorted.reduce((s, [, v]) => s + v.amount, 0)
                                 const r = 70, cx = 90, cy = 90, stroke = 28
                                 const circumference = 2 * Math.PI * r
                                 let offset = 0
@@ -1353,14 +1467,14 @@ export default function ExpensesPage() {
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
                                             <div style={{ position: 'relative', flexShrink: 0 }}>
                                                 <svg width="180" height="180" viewBox="0 0 180 180">
-                                                    {sorted.map(([src, amount], i) => {
+                                                    {sorted.map(([src, { amount, color }]) => {
                                                         const pct = total > 0 ? amount / total : 0
                                                         const dashLen = pct * circumference
                                                         const dashOffset = -offset
                                                         offset += dashLen
                                                         return (
                                                             <circle key={src} cx={cx} cy={cy} r={r} fill="none"
-                                                                stroke={chartColors[i % chartColors.length]}
+                                                                stroke={color}
                                                                 strokeWidth={stroke}
                                                                 strokeDasharray={`${dashLen} ${circumference - dashLen}`}
                                                                 strokeDashoffset={dashOffset}
@@ -1376,10 +1490,10 @@ export default function ExpensesPage() {
                                                 </div>
                                             </div>
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, maxHeight: '180px', overflowY: 'auto' }}>
-                                                {sorted.map(([src, amount], i) => (
+                                                {sorted.map(([src, { amount, color }]) => (
                                                     <div key={src} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem' }}>
-                                                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: chartColors[i % chartColors.length], flexShrink: 0 }} />
-                                                        <span style={{ flex: 1, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{src} ({regularIncome.filter(e => (e.source || 'Other') === src).length})</span>
+                                                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, flexShrink: 0 }} />
+                                                        <span style={{ flex: 1, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{src} ({incomeBySubTab.filter(e => getIncomeSourceDisplay(e).label === src).length})</span>
                                                         <span style={{ fontWeight: 600, color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
                                                     </div>
                                                 ))}
@@ -1429,8 +1543,18 @@ export default function ExpensesPage() {
                                             <tr key={inc.id} style={{ borderBottom: idx < filteredIncome.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
                                                 <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(inc.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
                                                 <td style={{ padding: '10px 16px' }}>{inc.description || '-'}</td>
-                                                <td style={{ padding: '10px 16px', color: 'var(--color-text-tertiary)' }}>{inc.source || '-'}</td>
-                                                <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#10B981', fontFamily: 'monospace' }}>+৳{Number(inc.amount).toLocaleString()}</td>
+                                                <td style={{ padding: '10px 16px' }}>
+                                                    {inc.source ? (() => {
+                                                        const { base, detail, color } = getIncomeSourceDisplay(inc)
+                                                        return (
+                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, color, background: `${color}15` }}>
+                                                                {base}
+                                                                {detail && <span style={{ fontWeight: 500, color: 'var(--color-text-tertiary)' }}> ({detail})</span>}
+                                                            </span>
+                                                        )
+                                                    })() : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
+                                                </td>
+                                                <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: inc.source ? getIncomeSourceDisplay(inc).amountColor : '#10B981', fontFamily: 'monospace' }}>+৳{Number(inc.amount).toLocaleString()}</td>
                                                 <td style={{ padding: '10px 16px', textAlign: 'right' }}>
                                                     <button className="btn btn-ghost btn-sm" onClick={() => handleIncomeDelete(inc.id)} style={{ padding: '4px', color: '#DC2626' }}>
                                                         <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>

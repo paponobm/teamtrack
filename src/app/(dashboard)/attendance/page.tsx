@@ -81,9 +81,9 @@ function formatDutyRange(start: string | null, end: string | null) {
     return s || e || null
 }
 
-function getDuration(clockIn: string | null, clockOut: string | null) {
+function getDuration(clockIn: string | null, clockOut: string | null, breakMs = 0) {
     if (!clockIn || !clockOut) return '-'
-    const diff = new Date(clockOut).getTime() - new Date(clockIn).getTime()
+    const diff = new Date(clockOut).getTime() - new Date(clockIn).getTime() - breakMs
     if (diff <= 0) return '-'
     const hrs = Math.floor(diff / 3600000)
     const mins = Math.floor((diff % 3600000) / 60000)
@@ -706,7 +706,7 @@ export default function AttendancePage() {
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontFamily: 'inherit' }}>N/A</span> : formatTime(record.clock_out)}
                                         </td>
                                         <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
-                                            {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>N/A</span> : getDuration(record.clock_in, record.clock_out)}
+                                            {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>N/A</span> : getDuration(record.clock_in, record.clock_out, record.breakMs)}
                                         </td>
                                         <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>N/A</span> : formatBreakDuration(record.breakMs)}

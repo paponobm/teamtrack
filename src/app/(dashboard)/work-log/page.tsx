@@ -130,6 +130,9 @@ const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
 // entry saved before that field existed or with an unrecognized value.
 const PAYMENT_GATEWAY_COLORS: Record<string, string> = {
     'bKash': '#E2136E',
+    'bKash - Personal(01601251704)': '#E2136E',
+    'bKash - Merchant(01401251704)': '#E2136E',
+    'bKash - Boss(01835251704)': '#E2136E',
     'Rocket': '#8C3494',
     'Nagad': '#F7941D',
     'Bank': '#2563EB',
@@ -763,7 +766,14 @@ export default function WorkLogPage() {
                                             <td>
                                                 {Number(entry.advance) > 0 ? (
                                                     <div style={{ fontSize: '0.75rem' }}>
-                                                        <div style={{ fontWeight: 600 }}>৳{Number(entry.advance).toLocaleString()}</div>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                            <span style={{ fontWeight: 600 }}>৳{Number(entry.advance).toLocaleString()}</span>
+                                                            {entry.payment_gateway && (
+                                                                <span style={{ fontSize: '0.625rem', fontWeight: 600, color: PAYMENT_GATEWAY_COLORS[entry.payment_gateway] || '#6B7280' }}>
+                                                                    {entry.payment_gateway}
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                         {entry.advance_verified ? (
                                                             <div style={{ color: '#16A34A' }}>
                                                                 ✅ Verified

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 
-const PAYMENT_GATEWAYS = ['bKash', 'Rocket', 'Nagad', 'Bank', 'Cash']
+const PAYMENT_GATEWAYS = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket', 'Nagad', 'Bank', 'Cash']
 const BUSINESS_NAMES = ['OBM BN', 'OBM EN', 'Adishad', 'PGM', 'Premium Shukti', 'Premium Achar']
 const ORDER_TYPES = [
     { key: 'normal', label: 'Normal' },
@@ -186,7 +186,7 @@ export default function WorkEntryModal({ entry, date, employees, currentUser, on
         if (!form.customer_phone.trim()) { setError('Customer Phone is required'); setLoading(false); return }
         if (!form.customer_name.trim()) { setError('Customer Name is required'); setLoading(false); return }
         if (!form.source) { setError('Source is required'); setLoading(false); return }
-        if (!form.amount || parseFloat(form.amount) <= 0) { setError('Base Amount is required'); setLoading(false); return }
+        if (form.amount.trim() === '' || isNaN(parseFloat(form.amount)) || parseFloat(form.amount) < 0) { setError('Base Amount is required'); setLoading(false); return }
         if (form.order_type.length === 0) { setError('Order Type is required'); setLoading(false); return }
         if (!form.delivery_status) { setError('Delivery Status is required'); setLoading(false); return }
         if (!form.business_name) { setError('Business / Page Name is required'); setLoading(false); return }

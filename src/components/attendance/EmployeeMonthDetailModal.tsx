@@ -52,12 +52,11 @@ function formatDuration(ms: number) {
     return `${hrs}h ${mins}m`
 }
 
-// Duration here is Clock Out - Clock In only, matching the Daily Attendance tab's own
-// "Duration" column exactly (see getDuration in src/app/(dashboard)/attendance/page.tsx) —
-// it deliberately does NOT subtract Break Time, which has its own separate column instead.
-function getGrossDuration(clockIn: string | null, clockOut: string | null) {
+// Matches the Daily Attendance tab's own "Duration" column exactly (see getDuration in
+// src/app/(dashboard)/attendance/page.tsx) — Clock Out - Clock In minus Break Time.
+function getGrossDuration(clockIn: string | null, clockOut: string | null, breakMs = 0) {
     if (!clockIn || !clockOut) return '-'
-    const diff = new Date(clockOut).getTime() - new Date(clockIn).getTime()
+    const diff = new Date(clockOut).getTime() - new Date(clockIn).getTime() - breakMs
     if (diff <= 0) return '-'
     const hrs = Math.floor(diff / 3600000)
     const mins = Math.floor((diff % 3600000) / 60000)
@@ -258,9 +257,8 @@ export default function EmployeeMonthDetailModal({ employeeId, employeeName, mon
 
     // Month-at-a-glance totals shown above the per-day table — "late" counts toward "present" too
     // (they showed up for the day), same convention the Daily Attendance/Attendance Report stat
-    // cards already use elsewhere in this app. Working hours is net (gross Clock Out − Clock In,
-    // minus Break Time), unlike the table's own "Duration" column which is deliberately gross —
-    // a month total should reflect actual hours worked, not include break time in it.
+    // cards already use elsewhere in this app. Working hours is net (Clock Out − Clock In, minus
+    // Break Time) — same calculation as the table's own "Duration" column, just summed.
     const summary = useMemo(() => {
         let present = 0, leave = 0, absence = 0, late = 0, workingMs = 0, breakMs = 0
         for (const r of records) {
@@ -360,7 +358,7 @@ export default function EmployeeMonthDetailModal({ employeeId, employeeName, mon
                                                         </td>
                                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>{formatTime(r.clock_in)}</td>
                                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>{formatTime(r.clock_out)}</td>
-                                                        <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>{getGrossDuration(r.clock_in, r.clock_out)}</td>
+                                                        <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>{getGrossDuration(r.clock_in, r.clock_out, r.breakMs)}</td>
                                                         <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>{formatDuration(r.breakMs)}</td>
                                                         <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)', maxWidth: '150px' }}>
                                                             <span className="truncate" style={{ display: 'block' }}>{r.notes || '-'}</span>
