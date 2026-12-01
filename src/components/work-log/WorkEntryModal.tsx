@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 
-const PAYMENT_GATEWAYS = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket', 'Nagad', 'Bank', 'Cash']
+const PAYMENT_GATEWAYS = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket(01835217045)', 'Nagad(01601251704)', 'Bank', 'Cash']
 const BUSINESS_NAMES = ['OBM BN', 'OBM EN', 'Adishad', 'PGM', 'Premium Shukti', 'Premium Achar']
 const ORDER_TYPES = [
     { key: 'normal', label: 'Normal' },

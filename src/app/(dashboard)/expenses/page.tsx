@@ -59,7 +59,7 @@ const REQUIRE_PROOF_CATEGORIES = ['Customer Refund']
 
 // Removed categoryOptions to use pure string categories
 
-const paymentMethods = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket', 'Nagad', 'Bank', 'Cash']
+const paymentMethods = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket(01835217045)', 'Nagad(01601251704)', 'Bank', 'Cash']
 
 // Income Hub's Source column: distinct color per source, and for 'Order Advance' entries the
 // specific gateway used (stashed in `note` as "Paid via <gateway>" by verify-advance/route.ts)
