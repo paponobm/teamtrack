@@ -155,11 +155,19 @@ export async function POST(request: Request) {
                 // the exact same disbursement under a second category.
                 if (newPaidAmount >= netPayable) {
                     const { start, end } = getMonthRangeFromString(month)
-                    await db.query(
-                        `UPDATE advances SET payment_status = 'Paid'
-                         WHERE employee_id = $1 AND payment_status = 'Unpaid' AND advance_date >= $2 AND advance_date <= $3`,
-                        [employee_id, start, end]
-                    )
+                    // Matched by id (not a date range) and reusing the advanceDetails already
+                    // fetched above — see the identical pattern/comment in PUT
+                    // /api/payroll/salary-entries, which this mirrors — because that snapshot may
+                    // include an advance pulled back from next month, and deduction_month must be
+                    // pinned to the month it's actually being settled against here.
+                    const advanceIdsToSettle = advanceDetails[employee_id]?.records.map(r => r.id) || []
+                    if (advanceIdsToSettle.length > 0) {
+                        await db.query(
+                            `UPDATE advances SET payment_status = 'Paid', deduction_month = $2
+                             WHERE id = ANY($1) AND payment_status = 'Unpaid'`,
+                            [advanceIdsToSettle, month]
+                        )
+                    }
                     const { rows: settledProductBuys } = await db.query(
                         `UPDATE product_buys SET payment_status = 'Paid'
                          WHERE employee_id = $1 AND payment_status = 'Unpaid' AND purchase_date >= $2 AND purchase_date <= $3

@@ -71,6 +71,7 @@ export async function getFineTotalsForMonth(db: Db, employeeIds: string[], month
 }
 
 export interface AdvanceRecord {
+    id: string
     date: string
     amount: number
 }
@@ -80,29 +81,97 @@ export interface EmployeeAdvanceDetail {
     records: AdvanceRecord[]
 }
 
+// 'YYYY-MM' + a signed month offset -> 'YYYY-MM'.
+function shiftMonth(month: string, delta: number): string {
+    const [y, m] = month.split('-').map(Number)
+    const d = new Date(y, m - 1 + delta, 1)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+// payment_status of each employee's salary_entries row across several months at once, keyed by
+// month then employee_id. An employee with no row at all for a given month (sheet never built,
+// or built but no row yet) simply has no key there — callers treat "missing" as "nothing to
+// redirect to" rather than either Paid or Unpaid.
+async function getSalaryStatusByMonths(db: Db, employeeIds: string[], months: string[]): Promise<Record<string, Record<string, string>>> {
+    const result: Record<string, Record<string, string>> = {}
+    months.forEach(m => { result[m] = {} })
+    if (employeeIds.length === 0 || months.length === 0) return result
+    const { rows } = await db.query(
+        `SELECT ss.month, se.employee_id, se.payment_status FROM salary_entries se
+         JOIN salary_sheets ss ON ss.id = se.salary_sheet_id
+         WHERE ss.month = ANY($1) AND se.employee_id = ANY($2)`,
+        [months, employeeIds]
+    )
+    rows.forEach((r: { month: string; employee_id: string; payment_status: string }) => {
+        if (!result[r.month]) result[r.month] = {}
+        result[r.month][r.employee_id] = r.payment_status
+    })
+    return result
+}
+
 // Advance is no longer a manually-entered salary_entries field — it's computed live from the
 // standalone `advances` table (Advance Management module), summed for the selected month.
 // Same "reuse, don't duplicate" pattern as attendance/fines. Returns the per-record breakdown
 // too, since the Salary Sheet shows a hover tooltip listing each advance date/amount.
+//
+// Which month an advance actually comes out of is NOT always the month it was taken in:
+//   - An advance's "home month" is its own month by default, UNLESS the prior month's salary for
+//     that employee is already a generated-but-still-Unpaid entry — in which case its home month
+//     is that prior month instead, so taking an advance now can't skip past an already-due-but-
+//     unpaid salary sitting right before it.
+//   - From its home month onward, an unsettled advance keeps counting as a pending deduction in
+//     EVERY month after that too — same "rolls forward until paid" rule getFineTotalsForMonth
+//     already uses for fines — so if that home month stays Unpaid for several cycles in a row,
+//     the advance doesn't just wait for that one month, it keeps showing as still owed in each
+//     month after it until whichever payroll run actually pays it off.
+//   - This is live/unpinned (recomputed from current payment_status every call) until it's
+//     actually settled — at which point the advance/EMI settlement step (see the payroll and
+//     salary-payments routes) stamps `deduction_month` with whatever month really paid it, and it
+//     stays there permanently, so it can never be recovered a second time in a later month.
 export async function getAdvanceDetailsForMonth(db: Db, employeeIds: string[], month: string): Promise<Record<string, EmployeeAdvanceDetail>> {
-    const { start, end } = getMonthRangeFromString(month)
     const details: Record<string, EmployeeAdvanceDetail> = {}
     employeeIds.forEach(id => { details[id] = { total: 0, records: [] } })
     if (employeeIds.length === 0) return details
 
+    // Pinned advances (already settled somewhere) match only their own exact deduction_month.
+    // Unpinned candidates go up through NEXT month, not just this one — a next-month advance can
+    // still redirect back into this month if this month's own salary is pending (the pull-back
+    // case below), so cutting the window off at this month's own end would silently drop exactly
+    // that advance from ever being considered here.
+    const { end } = getMonthRangeFromString(shiftMonth(month, 1))
     const { rows } = await db.query(
-        `SELECT employee_id, amount, advance_date FROM advances
-         WHERE employee_id = ANY($1) AND advance_date >= $2 AND advance_date <= $3
+        `SELECT id, employee_id, amount, advance_date, deduction_month FROM advances
+         WHERE employee_id = ANY($1) AND (deduction_month = $2 OR (deduction_month IS NULL AND advance_date <= $3))
          ORDER BY advance_date ASC`,
-        [employeeIds, start, end]
+        [employeeIds, month, end]
     )
 
-    rows.forEach((r: { employee_id: string; amount: number; advance_date: string }) => {
+    const unpinned = rows.filter((r: { deduction_month: string | null }) => r.deduction_month === null)
+    const prevMonthsNeeded = [...new Set(unpinned.map((r: { advance_date: string }) => shiftMonth(r.advance_date.slice(0, 7), -1)))] as string[]
+    const prevStatusByMonth = await getSalaryStatusByMonths(db, employeeIds, prevMonthsNeeded)
+
+    rows.forEach((r: { id: string; employee_id: string; amount: number; advance_date: string; deduction_month: string | null }) => {
         const d = details[r.employee_id]
         if (!d) return
+
+        let belongsHere: boolean
+        if (r.deduction_month !== null) {
+            // Already settled once — permanently pinned to whatever month it was actually
+            // recovered through, never re-evaluated again.
+            belongsHere = r.deduction_month === month
+        } else {
+            const nativeMonth = r.advance_date.slice(0, 7)
+            const prevMonth = shiftMonth(nativeMonth, -1)
+            const prevStatus = prevStatusByMonth[prevMonth]?.[r.employee_id]
+            const homeMonth = (prevStatus !== undefined && prevStatus !== 'Paid') ? prevMonth : nativeMonth
+            // 'YYYY-MM' strings compare lexicographically the same as chronologically.
+            belongsHere = homeMonth <= month
+        }
+        if (!belongsHere) return
+
         const amount = Number(r.amount) || 0
         d.total += amount
-        d.records.push({ date: r.advance_date, amount })
+        d.records.push({ id: r.id, date: r.advance_date, amount })
     })
     return details
 }

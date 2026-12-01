@@ -28,6 +28,14 @@ model advances {
   advance_date                              DateTime   @db.Date
   note                                      String?
   payment_status                            String     @default("Unpaid")
+  // Which salary-sheet month ('YYYY-MM') this advance was actually recovered through — set once,
+  // at the moment payroll settles it (see salary-entries route), and permanent from then on. Null
+  // means "not settled yet": the deduction target is still recomputed live (see
+  // getAdvanceDetailsForMonth) so it can roll between the advance's own month and the prior month
+  // depending on which one still has a pending salary. Pinning it here on settlement stops that
+  // same advance from ever being counted a second time once the month it was actually taken out
+  // of is already Paid.
+  deduction_month                           String?
   created_by                                String?    @db.Uuid
   created_at                                DateTime?  @default(now()) @db.Timestamptz(6)
   updated_at                                DateTime?  @default(now()) @db.Timestamptz(6)

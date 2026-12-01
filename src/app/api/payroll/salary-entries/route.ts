@@ -34,7 +34,7 @@ export async function PUT(request: Request) {
     // Fetched once up front — used both for the Paid-guard check below and for the Activity
     // Log's before/after comparison once the update actually runs.
     const { rows: [oldRecord] } = await db.query(
-        `SELECT se.extra_duty, se.extra_duty_days, se.performance_bonus, se.other_deduction, se.paid_amount, se.payment_status,
+        `SELECT se.employee_id, se.extra_duty, se.extra_duty_days, se.performance_bonus, se.other_deduction, se.paid_amount, se.payment_status,
              se.payment_method, se.payment_date, se.attendance_present_override, se.attendance_leave_override,
              ss.month
          FROM salary_entries se JOIN salary_sheets ss ON ss.id = se.salary_sheet_id
@@ -136,6 +136,17 @@ export async function PUT(request: Request) {
     }
 
     update.updated_by = auth.employee.id
+
+    // Captured BEFORE the UPDATE below writes payment_status='Paid' into the DB — the advance
+    // pull-back rule in getAdvanceDetailsForMonth decides whether an advance redirects into THIS
+    // month by checking whether this month's own salary is still pending, and this row is that
+    // exact check for whatever month comes right after it. Fetching it any later would mean the
+    // very update that's settling this month always reads back the status it just wrote itself
+    // (i.e. already 'Paid'), which silently defeats the pull-back for the one request that's
+    // actually supposed to trigger it — the bug this snapshot exists to avoid.
+    const advanceDetailsSnapshot = update.payment_status === 'Paid' && oldRecord?.employee_id && oldRecord?.month
+        ? await getAdvanceDetailsForMonth(db, [oldRecord.employee_id], oldRecord.month)
+        : null
 
     const keys = Object.keys(update)
     const setClauses = keys.map((k, i) => `"${k}" = $${i + 2}`)
@@ -262,18 +273,32 @@ export async function PUT(request: Request) {
         const { rows: [sheet] } = await db.query(`SELECT month FROM salary_sheets WHERE id = $1`, [data.salary_sheet_id])
         if (sheet) {
             const { start, end } = getMonthRangeFromString(sheet.month)
-            // Settling here only updates the advance's own payment_status (employee repayment
-            // tracking) — it deliberately does NOT touch the advance's linked Finance Hub
-            // Expense. That expense represents the company's original disbursement and is
-            // permanently 'paid' from the moment the advance was created (see createLinkedExpense
-            // in src/lib/advances.ts); employee repayment is a separate concern, surfaced as
-            // "Receiving Status" wherever that expense is shown (see /api/expenses), never by
-            // flipping the expense's own payment_status.
-            await db.query(
-                `UPDATE advances SET payment_status = 'Paid'
-                 WHERE employee_id = $1 AND payment_status = 'Unpaid' AND advance_date >= $2 AND advance_date <= $3`,
-                [data.employee_id, start, end]
-            )
+            const employeeIds = [data.employee_id]
+
+            // The snapshot taken above, before the UPDATE that just set payment_status='Paid' —
+            // see its own comment for why it can't be re-fetched here instead. Also reused below
+            // for the linked Expense amount, since settling an advance pins its `deduction_month`
+            // and would otherwise exclude it from a fresh re-fetch after this point.
+            const advanceDetails = advanceDetailsSnapshot ?? await getAdvanceDetailsForMonth(db, employeeIds, sheet.month)
+
+            // Settling here updates the advance's own payment_status (employee repayment
+            // tracking) and pins it to this month for good — it deliberately does NOT touch the
+            // advance's linked Finance Hub Expense. That expense represents the company's
+            // original disbursement and is permanently 'paid' from the moment the advance was
+            // created (see createLinkedExpense in src/lib/advances.ts); employee repayment is a
+            // separate concern, surfaced as "Receiving Status" wherever that expense is shown
+            // (see /api/expenses), never by flipping the expense's own payment_status.
+            // Matched by id (not a date range) since getAdvanceDetailsForMonth may have pulled an
+            // advance back from NEXT month because this month's salary was still pending —
+            // exactly the case this settlement needs to catch.
+            const advanceIdsToSettle = advanceDetails[data.employee_id]?.records.map(r => r.id) || []
+            if (advanceIdsToSettle.length > 0) {
+                await db.query(
+                    `UPDATE advances SET payment_status = 'Paid', deduction_month = $2
+                     WHERE id = ANY($1) AND payment_status = 'Unpaid'`,
+                    [advanceIdsToSettle, sheet.month]
+                )
+            }
 
             // Same settlement, mirrored for Product Buy — a separate deduction type/table
             // from Advance, so it's settled independently here. Product Buy no longer links
@@ -322,11 +347,10 @@ export async function PUT(request: Request) {
             // The payout itself also becomes a Finance Hub Expense (category "Employee
             // Salary", amount = Payable Salary) — same live deduction lookups the Salary Sheet
             // and Payroll Summary already use, so the linked amount can never drift from what
-            // the sheet shows for this entry.
-            const employeeIds = [data.employee_id]
-            const [fineTotals, advanceDetails, productBuyDetails, emiDetails, providentFundDetails, attendanceStats] = await Promise.all([
+            // the sheet shows for this entry. advanceDetails is the snapshot fetched above,
+            // before settlement — not re-fetched, for the reason noted there.
+            const [fineTotals, productBuyDetails, emiDetails, providentFundDetails, attendanceStats] = await Promise.all([
                 getFineTotalsForMonth(db, employeeIds, sheet.month),
-                getAdvanceDetailsForMonth(db, employeeIds, sheet.month),
                 getProductBuyDetailsForMonth(db, employeeIds, sheet.month),
                 getEmiLoanDetailsForMonth(db, employeeIds, sheet.month),
                 getProvidentFundDetailsForMonth(db, employeeIds, sheet.month),
