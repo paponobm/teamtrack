@@ -134,14 +134,19 @@ export async function getAdvanceDetailsForMonth(db: Db, employeeIds: string[], m
     if (employeeIds.length === 0) return details
 
     // Pinned advances (already settled somewhere) match only their own exact deduction_month.
-    // Unpinned candidates go up through NEXT month, not just this one — a next-month advance can
-    // still redirect back into this month if this month's own salary is pending (the pull-back
-    // case below), so cutting the window off at this month's own end would silently drop exactly
-    // that advance from ever being considered here.
+    // Unpinned candidates must also still be Unpaid — `deduction_month` was added after
+    // payment_status already existed, so every advance that was paid off before this column was
+    // introduced has deduction_month NULL too; without this check those old, already-settled
+    // advances would look exactly like a genuinely still-owed one and get swept back into every
+    // month's total forever. Unpinned candidates go up through NEXT month, not just this one — a
+    // next-month advance can still redirect back into this month if this month's own salary is
+    // pending (the pull-back case below), so cutting the window off at this month's own end would
+    // silently drop exactly that advance from ever being considered here.
     const { end } = getMonthRangeFromString(shiftMonth(month, 1))
     const { rows } = await db.query(
         `SELECT id, employee_id, amount, advance_date, deduction_month FROM advances
-         WHERE employee_id = ANY($1) AND (deduction_month = $2 OR (deduction_month IS NULL AND advance_date <= $3))
+         WHERE employee_id = ANY($1)
+           AND (deduction_month = $2 OR (deduction_month IS NULL AND payment_status <> 'Paid' AND advance_date <= $3))
          ORDER BY advance_date ASC`,
         [employeeIds, month, end]
     )
