@@ -21,6 +21,7 @@ interface Allocation {
     note: string | null
     allocated_by: string | null
     created_at: string
+    is_from_cashout: boolean
 }
 interface FundData {
     isSuperAdmin: boolean
@@ -73,7 +74,8 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
     useEffect(() => { fetchFunds() }, [fetchFunds])
 
     const handleAllocate = async () => {
-        if (!allocForm.employee_id || !allocForm.amount || Number(allocForm.amount) <= 0) return
+        if (!allocForm.amount || Number(allocForm.amount) <= 0) return
+        if (data?.isSuperAdmin && !allocForm.employee_id) return
         setSaving(true)
         try {
             const res = await fetch('/api/funds', {
@@ -119,12 +121,13 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                     </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    {isSuper && (
-                        <button className="btn btn-sm" style={{ background: '#7C3AED', color: '#fff', border: 'none' }} onClick={() => setShowAllocate(true)}>
-                            <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" style={{ marginRight: 4 }}><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
-                            Allocate Fund
-                        </button>
-                    )}
+                    {/* Super Admin can allocate to any admin; a plain Admin can only self-allocate
+                        (see handleAllocate/the modal below, and the POST route) — the "transparent
+                        gamified overview" is meant to be self-service too, not just viewable. */}
+                    <button className="btn btn-sm" style={{ background: '#7C3AED', color: '#fff', border: 'none' }} onClick={() => setShowAllocate(true)}>
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" style={{ marginRight: 4 }}><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                        Allocate Fund
+                    </button>
                     <button className="btn btn-ghost btn-icon" onClick={() => setExpanded(e => !e)} title={expanded ? 'Collapse' : 'Expand'}>
                         <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}>
                             <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
@@ -138,7 +141,7 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                     <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} style={{ overflow: 'hidden' }}>
                         {holders.length === 0 ? (
                             <div style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-tertiary)', fontSize: '0.8125rem', marginTop: '12px' }}>
-                                No funds allocated yet.{isSuper ? ' Use “Allocate Fund” to give an admin a fund.' : ''}
+                                No funds allocated yet. Use “Allocate Fund” to {isSuper ? 'give an admin a fund' : 'add to your own fund'}.
                             </div>
                         ) : (
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '12px', marginTop: '16px' }}>
@@ -186,8 +189,9 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                             </div>
                         )}
 
-                        {/* Allocation ledger (super admin) */}
-                        {isSuper && data.allocations.length > 0 && (
+                        {/* Allocation ledger — a Super Admin sees every allocation, a plain Admin
+                            only their own (already scoped that way by /api/funds GET). */}
+                        {data.allocations.length > 0 && (
                             <div style={{ marginTop: '16px' }}>
                                 <button className="btn btn-ghost btn-sm" onClick={() => setShowLedger(s => !s)} style={{ fontSize: '0.75rem' }}>
                                     {showLedger ? 'Hide' : 'Show'} allocation history ({data.allocations.length})
@@ -200,9 +204,18 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                                                 <span style={{ fontWeight: 600 }}>{a.employee_name}</span>
                                                 {a.note && <span style={{ color: 'var(--color-text-tertiary)', flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.note}</span>}
                                                 <span style={{ marginLeft: 'auto', color: 'var(--color-text-tertiary)', flexShrink: 0 }}>{new Date(a.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
-                                                <button onClick={() => handleDeleteAllocation(a.id)} title="Remove allocation" style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#DC2626', display: 'flex', padding: 2, flexShrink: 0 }}>
-                                                    <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9z" clipRule="evenodd" /></svg>
-                                                </button>
+                                                {/* Deleting stays Super-Admin-only, and a Cashout-sourced allocation can't be removed
+                                                    from here either way — it has to be deleted via the Cashout itself (Income Hub),
+                                                    which keeps the two in sync; see /api/funds DELETE. */}
+                                                {a.is_from_cashout ? (
+                                                    <span title="From a Cashout — delete it from the Income Hub instead" style={{ display: 'flex', padding: 2, flexShrink: 0, color: 'var(--color-text-tertiary)', opacity: 0.5 }}>
+                                                        <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+                                                    </span>
+                                                ) : isSuper ? (
+                                                    <button onClick={() => handleDeleteAllocation(a.id)} title="Remove allocation" style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#DC2626', display: 'flex', padding: 2, flexShrink: 0 }}>
+                                                        <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9z" clipRule="evenodd" /></svg>
+                                                    </button>
+                                                ) : null}
                                             </div>
                                         ))}
                                     </div>
@@ -222,13 +235,19 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                             onClick={e => e.stopPropagation()} style={{ maxWidth: '420px', width: '100%', padding: '20px' }}>
                             <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '14px' }}>Allocate Fund</h3>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                                <div className="form-group">
-                                    <label className="form-label">Recipient (Admin) *</label>
-                                    <select className="form-input" value={allocForm.employee_id} onChange={e => setAllocForm({ ...allocForm, employee_id: e.target.value })}>
-                                        <option value="">Select admin...</option>
-                                        {data.adminTargets.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                                    </select>
-                                </div>
+                                {/* A plain Admin can only self-allocate (see the POST route), so there's
+                                    nothing to pick — only a Super Admin chooses a recipient. */}
+                                {isSuper ? (
+                                    <div className="form-group">
+                                        <label className="form-label">Recipient (Admin) *</label>
+                                        <select className="form-input" value={allocForm.employee_id} onChange={e => setAllocForm({ ...allocForm, employee_id: e.target.value })}>
+                                            <option value="">Select admin...</option>
+                                            {data.adminTargets.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                                        </select>
+                                    </div>
+                                ) : (
+                                    <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)', margin: 0 }}>This adds to your own Team Funds.</p>
+                                )}
                                 <div className="form-group">
                                     <label className="form-label">Amount (৳) *</label>
                                     <input className="form-input" type="number" min="1" value={allocForm.amount} onChange={e => setAllocForm({ ...allocForm, amount: e.target.value })} placeholder="e.g. 10000" />
@@ -240,7 +259,7 @@ export default function FundPanel({ activeEmployeeId, onSelectEmployee }: FundPa
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '18px' }}>
                                 <button className="btn btn-secondary btn-sm" onClick={() => setShowAllocate(false)}>Cancel</button>
-                                <button className="btn btn-sm" style={{ background: '#7C3AED', color: '#fff', border: 'none' }} onClick={handleAllocate} disabled={saving || !allocForm.employee_id || !allocForm.amount}>
+                                <button className="btn btn-sm" style={{ background: '#7C3AED', color: '#fff', border: 'none' }} onClick={handleAllocate} disabled={saving || (isSuper && !allocForm.employee_id) || !allocForm.amount}>
                                     {saving ? 'Allocating...' : 'Allocate'}
                                 </button>
                             </div>

@@ -61,6 +61,11 @@ const REQUIRE_PROOF_CATEGORIES = ['Customer Refund']
 
 const paymentMethods = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket(01835217045)', 'Nagad(01601251704)', 'Bank', 'Cash']
 
+// Categories for a Cashout (withdrawing an account's balance into the admin's own allocated
+// fund) — a separate, smaller list from the main Expense `categories` above, since a cashout
+// isn't a company expense.
+const cashoutCategories = ['Salary Withdrawal', 'Personal Withdrawal', 'Office Expense']
+
 // Income Hub's Source column: distinct color per source, and for 'Order Advance' entries the
 // specific gateway used (stashed in `note` as "Paid via <gateway>" by verify-advance/route.ts)
 // is surfaced too, so different bKash numbers/other gateways are visually distinguishable even
@@ -147,6 +152,9 @@ const emptyIncomeForm = {
     business_name: '',
 }
 
+const emptyCashoutForm = { date: getLocalDateString(), amount: '', account: '', category: '', note: '' }
+const emptyTransactionForm = { date: getLocalDateString(), amount: '', from_account: '', to_account: '', note: '' }
+
 interface IncomeEntry {
     id: string
     date: string
@@ -157,6 +165,29 @@ interface IncomeEntry {
     note: string | null
     business_name: string | null
     adder: { id: string; name: string } | null
+    created_at: string
+}
+
+interface CashoutEntry {
+    id: string
+    date: string
+    amount: string | number
+    account: string
+    destination: string
+    category: string | null
+    note: string | null
+    creator: { id: string; name: string } | null
+    created_at: string
+}
+
+interface FundTransactionEntry {
+    id: string
+    date: string
+    amount: string | number
+    from_account: string
+    to_account: string
+    note: string | null
+    creator: { id: string; name: string } | null
     created_at: string
 }
 
@@ -201,8 +232,25 @@ export default function ExpensesPage() {
     const [funds, setFunds] = useState<{ id: string; name: string }[]>([])
     const [incomeSearchQuery, setIncomeSearchQuery] = useState('')
     // Income Hub's own split: 'Order Advance' is auto-mirrored from verified Work Log advances
-    // (read-only here, no Add Income button), 'Cash' is everything manually recorded.
-    const [incomeSubTab, setIncomeSubTab] = useState<'advance' | 'cash'>('advance')
+    // (read-only here, no Add Income button), 'Cash' is everything manually recorded, 'Cashout'
+    // and 'Transaction' are the two account-to-account money movements below.
+    const [incomeSubTab, setIncomeSubTab] = useState<'advance' | 'cash' | 'cashout' | 'transaction'>('cash')
+    // Cashout: withdraws from the chosen Account into the acting admin's own allocated fund
+    // (set on their Members profile). Transaction: moves balance from one Account to another.
+    // Both share the Income Hub's date filter for their own list below, same as Cash/Advance.
+    const [cashouts, setCashouts] = useState<CashoutEntry[]>([])
+    const [fundTransactions, setFundTransactions] = useState<FundTransactionEntry[]>([])
+    const [showCashoutModal, setShowCashoutModal] = useState(false)
+    const [cashoutForm, setCashoutForm] = useState(emptyCashoutForm)
+    const [cashoutSaving, setCashoutSaving] = useState(false)
+    const [showTransactionModal, setShowTransactionModal] = useState(false)
+    const [transactionForm, setTransactionForm] = useState(emptyTransactionForm)
+    const [transactionSaving, setTransactionSaving] = useState(false)
+    // Backs the "Amount Details" card — unlike everything else on this page, that card
+    // deliberately ignores the Today/Week/Month/Custom filter AND the per-admin income/expense
+    // privacy scoping (see /api/finance/account-balances): an account's balance is a shared
+    // company fact, not personal data, so every admin sees the same true org-wide number.
+    const [accountBalances, setAccountBalances] = useState<{ account: string; amount: number }[]>([])
     // Bulk-approve pending expenses (Super Admin only)
     const [selectedIds, setSelectedIds] = useState<string[]>([])
     const [bulkApproving, setBulkApproving] = useState(false)
@@ -263,13 +311,37 @@ export default function ExpensesPage() {
                 setIncomeEntries(incData.entries || [])
                 setTotalIncome(incData.totalIncome || 0)
             }
+            // Cashout/Transaction lists share this same date range.
+            const dateParams = new URLSearchParams()
+            if (params.get('start_date')) dateParams.set('start_date', params.get('start_date')!)
+            if (params.get('end_date')) dateParams.set('end_date', params.get('end_date')!)
+            const [coRes, txRes] = await Promise.all([
+                fetch(`/api/finance/cashouts?${dateParams}`),
+                fetch(`/api/finance/fund-transactions?${dateParams}`),
+            ])
+            if (coRes.ok) setCashouts((await coRes.json()).entries || [])
+            if (txRes.ok) setFundTransactions((await txRes.json()).entries || [])
         } catch { console.error('Failed to fetch') }
         finally { setLoading(false) }
     }, [dateRange, refDate, customStart, customEnd, filterSubmitter])
 
+    // Backs the "Amount Details" card's per-account balances — kept separate from fetchExpenses
+    // above (which respects the date filter and per-admin scoping) and re-run after any mutation
+    // that could change a balance (new/deleted income, expense, cashout, transaction).
+    const fetchAllTimeBalances = useCallback(async () => {
+        try {
+            const res = await fetch('/api/finance/account-balances')
+            if (res.ok) setAccountBalances((await res.json()).balances || [])
+        } catch { console.error('Failed to fetch account balances') }
+    }, [])
+
     useEffect(() => {
         fetchExpenses()
     }, [fetchExpenses])
+
+    useEffect(() => {
+        fetchAllTimeBalances()
+    }, [fetchAllTimeBalances])
 
     // Drop any bulk-approve selection that's no longer visible after a tab/filter switch.
     useEffect(() => {
@@ -327,7 +399,7 @@ export default function ExpensesPage() {
             const body = editingExpense ? { id: editingExpense.id, ...form, amount: Number(form.amount) } : { ...form, amount: Number(form.amount) }
             const res = await fetch('/api/expenses', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
             if (res.ok) {
-                await fetchExpenses()
+                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
                 setShowModal(false)
             } else {
                 const e = await res.json().catch(() => ({}))
@@ -345,7 +417,7 @@ export default function ExpensesPage() {
         })
         if (!res.ok) { const e = await res.json().catch(() => ({})); toast.error(e.error || 'Failed to update expense'); return }
         toast.success(`Expense ${status}`)
-        await fetchExpenses()
+        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
     }
 
     const handleBulkApprove = async () => {
@@ -366,7 +438,7 @@ export default function ExpensesPage() {
                 toast.success(`Approved ${result.approved} expense(s)`)
             }
             setSelectedIds([])
-            await fetchExpenses()
+            await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
         } catch {
             toast.error('Failed to approve expenses')
         } finally {
@@ -379,13 +451,62 @@ export default function ExpensesPage() {
         const res = await fetch(`/api/expenses?id=${id}`, { method: 'DELETE' })
         if (!res.ok) { const e = await res.json().catch(() => ({})); toast.error(e.error || 'Failed to delete expense'); return }
         toast.success('Expense deleted')
-        await fetchExpenses()
+        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
     }
 
     const handleIncomeDelete = async (id: string) => {
         if (!confirm('Delete this income entry?')) return
         await fetch(`/api/income?id=${id}`, { method: 'DELETE' })
-        await fetchExpenses()
+        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+    }
+
+    const handleCashoutSave = async () => {
+        if (!cashoutForm.amount || !cashoutForm.account) return
+        setCashoutSaving(true)
+        try {
+            const res = await fetch('/api/finance/cashouts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...cashoutForm, amount: Number(cashoutForm.amount) }) })
+            if (res.ok) {
+                toast.success('Cashout recorded')
+                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                setShowCashoutModal(false)
+                setCashoutForm(emptyCashoutForm)
+            } else {
+                const d = await res.json().catch(() => ({}))
+                toast.error(d.error || 'Failed to record cashout')
+            }
+        } catch { toast.error('Failed to record cashout') }
+        finally { setCashoutSaving(false) }
+    }
+
+    const handleCashoutDelete = async (id: string) => {
+        if (!confirm('Delete this cashout entry?')) return
+        await fetch(`/api/finance/cashouts?id=${id}`, { method: 'DELETE' })
+        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+    }
+
+    const handleTransactionSave = async () => {
+        if (!transactionForm.amount || !transactionForm.from_account || !transactionForm.to_account) return
+        if (transactionForm.from_account === transactionForm.to_account) { toast.error('From and To accounts must be different'); return }
+        setTransactionSaving(true)
+        try {
+            const res = await fetch('/api/finance/fund-transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...transactionForm, amount: Number(transactionForm.amount) }) })
+            if (res.ok) {
+                toast.success('Transaction recorded')
+                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                setShowTransactionModal(false)
+                setTransactionForm(emptyTransactionForm)
+            } else {
+                const d = await res.json().catch(() => ({}))
+                toast.error(d.error || 'Failed to record transaction')
+            }
+        } catch { toast.error('Failed to record transaction') }
+        finally { setTransactionSaving(false) }
+    }
+
+    const handleTransactionDelete = async (id: string) => {
+        if (!confirm('Delete this transaction?')) return
+        await fetch(`/api/finance/fund-transactions?id=${id}`, { method: 'DELETE' })
+        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
     }
 
     // Same color per category everywhere on this page — built once here (same "highest total
@@ -441,7 +562,7 @@ export default function ExpensesPage() {
         setIncomeSaving(true)
         try {
             const res = await fetch('/api/income', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...incomeForm, amount: Number(incomeForm.amount) }) })
-            if (res.ok) { await fetchExpenses(); setShowIncomeModal(false); setIncomeForm(emptyIncomeForm) }
+            if (res.ok) { await Promise.all([fetchExpenses(), fetchAllTimeBalances()]); setShowIncomeModal(false); setIncomeForm(emptyIncomeForm) }
             else { const d = await res.json(); alert(d.error || 'Failed') }
         } catch { console.error('Failed') }
         finally { setIncomeSaving(false) }
@@ -459,7 +580,7 @@ export default function ExpensesPage() {
             const res = existingBudget
                 ? await fetch('/api/income', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: existingBudget.id, amount: Number(budgetAmount) }) })
                 : await fetch('/api/income', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: refDate, amount: Number(budgetAmount), description: 'Monthly Budget allocation', source: 'Monthly_Budget', note: 'System Budget' }) })
-            if (res.ok) { await fetchExpenses(); setShowBudgetModal(false); setBudgetAmount('') }
+            if (res.ok) { await Promise.all([fetchExpenses(), fetchAllTimeBalances()]); setShowBudgetModal(false); setBudgetAmount('') }
             else { const d = await res.json(); alert(d.error || 'Failed') }
         } catch { console.error('Failed') }
         finally { setIncomeSaving(false) }
@@ -503,36 +624,38 @@ export default function ExpensesPage() {
         { label: 'Verified Advance', value: `৳${totalVerifiedAdvance.toLocaleString()}`, sub: `${verifiedAdvanceIncome.length} order(s)`, color: '#0EA5E9' },
     ]
 
-    // Third card: running balance per specific account (e.g. "bKash - Personal(...)", "Rocket") —
-    // the bare account name, not prefixed by its source like the "Income by Source" chart below.
-    // Money in comes from income entries; money out is any *paid* expense recorded against that
-    // same account's Fund (Method) — pending/rejected expenses haven't actually left the account
-    // yet, so they don't net against it.
-    const incomeSourceTotals = (() => {
-        const breakdown: Record<string, { amount: number; color: string }> = {}
-        regularIncome.forEach(e => {
-            const { base, detail, color } = getIncomeSourceDisplay(e)
-            const label = detail || base
-            if (!breakdown[label]) breakdown[label] = { amount: 0, color }
-            breakdown[label].amount += (Number(e.amount) || 0)
-        })
-        expenses.forEach(e => {
-            if (e.payment_status !== 'paid' || !e.payment_method) return
-            if (!breakdown[e.payment_method]) breakdown[e.payment_method] = { amount: 0, color: colorForGateway(e.payment_method) }
-            breakdown[e.payment_method].amount -= (Number(e.amount) || 0)
-        })
-        return Object.entries(breakdown).sort((a, b) => b[1].amount - a[1].amount)
-    })()
+    // "Amount Details" card: each account's real running balance — org-wide (every admin's
+    // records, see /api/finance/account-balances) and ALL-TIME (ignores the page's date filter),
+    // so it always reflects the true current balance rather than one admin's personal slice of
+    // the selected period.
+    const allTimeAccountBalances: [string, { amount: number; color: string }][] =
+        accountBalances.map(({ account, amount }) => [account, { amount, color: colorForGateway(account) }])
+
+    // Same account vocabulary as the Expense Hub's Fund (Method) picker — real Funds first,
+    // then the legacy mobile-banking numbers not already represented by a Fund.
+    const accountOptions = [...funds.map(f => f.name), ...paymentMethods.filter(pm => !funds.some(f => f.name === pm))]
 
     // Cash = everything that isn't an auto-mirrored Order Advance (i.e. manually added income,
     // plus Product Sell, which is likewise auto-mirrored but has no tab of its own here).
     const cashIncome = regularIncome.filter(e => e.source !== 'Order Advance')
-    const incomeBySubTab = incomeSubTab === 'advance' ? verifiedAdvanceIncome : cashIncome
+    const incomeBySubTab = incomeSubTab === 'advance' ? verifiedAdvanceIncome : incomeSubTab === 'cash' ? cashIncome : []
 
     const filteredIncome = incomeBySubTab.filter(e => {
         if (!incomeSearchQuery) return true
         const q = incomeSearchQuery.toLowerCase()
         return (e.description || '').toLowerCase().includes(q) || (e.source || '').toLowerCase().includes(q)
+    })
+
+    const filteredCashouts = cashouts.filter(c => {
+        if (!incomeSearchQuery) return true
+        const q = incomeSearchQuery.toLowerCase()
+        return c.account.toLowerCase().includes(q) || c.destination.toLowerCase().includes(q) || (c.category || '').toLowerCase().includes(q) || (c.note || '').toLowerCase().includes(q)
+    })
+
+    const filteredTransactions = fundTransactions.filter(t => {
+        if (!incomeSearchQuery) return true
+        const q = incomeSearchQuery.toLowerCase()
+        return t.from_account.toLowerCase().includes(q) || t.to_account.toLowerCase().includes(q) || (t.note || '').toLowerCase().includes(q)
     })
 
     // The master tab (Expenses | Income | Reports) is derived from activeTab rather than a
@@ -661,6 +784,18 @@ export default function ExpensesPage() {
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
                             Add Income
                         </button>
+                    )}
+                    {masterTab === 'income' && isAdmin && incomeSubTab !== 'cash' && (
+                        <>
+                            <button className="btn btn-sm" style={{ background: '#F59E0B', color: '#fff', border: 'none' }} onClick={() => { setCashoutForm(emptyCashoutForm); setShowCashoutModal(true) }}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4z" /><path fillRule="evenodd" d="M18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h3a1 1 0 110 2H5a1 1 0 01-1-1z" clipRule="evenodd" /></svg>
+                                Cashout
+                            </button>
+                            <button className="btn btn-sm" style={{ background: '#6366F1', color: '#fff', border: 'none' }} onClick={() => { setTransactionForm(emptyTransactionForm); setShowTransactionModal(true) }}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M12.293 2.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L13.586 7H3a1 1 0 010-2h10.586l-1.293-1.293a1 1 0 010-1.414zM7.707 10.293a1 1 0 010 1.414L6.414 13H17a1 1 0 110 2H6.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
+                                Transaction
+                            </button>
+                        </>
                     )}
                 </div>
             </motion.div>
@@ -1336,45 +1471,34 @@ export default function ExpensesPage() {
                                 <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>{s.sub}</div>
                             </div>
                         ))}
-                        <div className="card" style={{ padding: '16px 20px' }}>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginBottom: '6px' }}>Amount</div>
-                            {incomeSourceTotals.length === 0 ? (
-                                <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No income yet</div>
-                            ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '70px', overflowY: 'auto' }}>
-                                    {incomeSourceTotals.map(([src, { amount, color }]) => (
-                                        <div key={src} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '0.75rem' }}>
-                                            <span style={{ color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{src}</span>
-                                            <span style={{ fontWeight: 700, color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
                     </motion.div>
 
                     {/* Cash (manually recorded income, plus Product Sell) vs Order Advance
                         (auto-mirrored from verified Work Log advances, read-only — no Add Income
-                        here) — same underline sub-nav visual pattern as the Expenses tab's own
-                        Overview/Budgets/Funds/... tab bar above. */}
+                        here, plus its own Cashout/Transaction sections below) — same underline
+                        sub-nav visual pattern as the Expenses tab's own Overview/Budgets/Funds/...
+                        tab bar above. */}
                     <motion.div variants={item} style={{ display: 'flex', gap: '24px', borderBottom: '1px solid var(--color-border-light)', marginBottom: '20px' }}>
-                        {([{ key: 'cash', label: 'Cash' }, { key: 'advance', label: 'Order Advance' }] as const).map(opt => (
-                            <button
-                                key={opt.key}
-                                onClick={() => setIncomeSubTab(opt.key)}
-                                style={{
-                                    background: 'none', border: 'none', padding: '0 0 10px 0',
-                                    fontSize: '0.9375rem', fontWeight: incomeSubTab === opt.key ? 600 : 500,
-                                    color: incomeSubTab === opt.key ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
-                                    cursor: 'pointer', position: 'relative'
-                                }}
-                            >
-                                {opt.label}
-                                {incomeSubTab === opt.key && (
-                                    <motion.div layoutId="incSubTab" style={{ position: 'absolute', bottom: '-1px', left: 0, right: 0, height: '2px', background: '#0070f3', borderRadius: '2px' }} />
-                                )}
-                            </button>
-                        ))}
+                        {([{ key: 'cash', label: 'Cash' }, { key: 'advance', label: 'Order Advance' }] as const).map(opt => {
+                            const isActive = opt.key === 'cash' ? incomeSubTab === 'cash' : incomeSubTab !== 'cash'
+                            return (
+                                <button
+                                    key={opt.key}
+                                    onClick={() => setIncomeSubTab(opt.key)}
+                                    style={{
+                                        background: 'none', border: 'none', padding: '0 0 10px 0',
+                                        fontSize: '0.9375rem', fontWeight: isActive ? 600 : 500,
+                                        color: isActive ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                                        cursor: 'pointer', position: 'relative'
+                                    }}
+                                >
+                                    {opt.label}
+                                    {isActive && (
+                                        <motion.div layoutId="incSubTab" style={{ position: 'absolute', bottom: '-1px', left: 0, right: 0, height: '2px', background: '#0070f3', borderRadius: '2px' }} />
+                                    )}
+                                </button>
+                            )
+                        })}
                     </motion.div>
 
                     {/* Date Range Filter — shares dateRange/refDate/customStart/customEnd with
@@ -1446,10 +1570,14 @@ export default function ExpensesPage() {
                         Advance' entry splits out by its specific gateway, e.g. "Order Advance
                         (bKash - Personal(...))", rather than lumping every advance into one
                         slice regardless of which gateway received it), using that same helper's
-                        color so a slice always matches its pill color in the table below. */}
-                    {incomeBySubTab.length > 0 && (
-                        <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-                            {(() => {
+                        color so a slice always matches its pill color in the table below. Beside
+                        it: "Amount Details" — each account's real running balance, deliberately
+                        ALL-TIME (ignores the date filter above) with its own pie chart, so it's
+                        never just a snapshot of the currently selected period. Shown for every
+                        Income Hub view (Cash and all three Order Advance sections below), since
+                        Amount Details is always-true account data. */}
+                    <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+                        {(() => {
                                 const sourceBreakdown: Record<string, { amount: number; color: string }> = {}
                                 incomeBySubTab.forEach(e => {
                                     const { label, color } = getIncomeSourceDisplay(e)
@@ -1464,6 +1592,9 @@ export default function ExpensesPage() {
                                 return (
                                     <div className="card" style={{ padding: '20px' }}>
                                         <div style={{ fontSize: '0.875rem', fontWeight: 600, marginBottom: '16px', color: 'var(--color-text-primary)' }}>Income by Source</div>
+                                        {sorted.length === 0 ? (
+                                            <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No income in this period</div>
+                                        ) : (
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
                                             <div style={{ position: 'relative', flexShrink: 0 }}>
                                                 <svg width="180" height="180" viewBox="0 0 180 180">
@@ -1499,14 +1630,84 @@ export default function ExpensesPage() {
                                                 ))}
                                             </div>
                                         </div>
+                                        )}
                                     </div>
                                 )
                             })()}
+                            {(() => {
+                                const sorted = allTimeAccountBalances
+                                const total = sorted.reduce((s, [, v]) => s + Math.max(v.amount, 0), 0)
+                                const r = 70, cx = 90, cy = 90, stroke = 28
+                                const circumference = 2 * Math.PI * r
+                                let offset = 0
+                                return (
+                                    <div className="card" style={{ padding: '20px' }}>
+                                        <div style={{ fontSize: '0.875rem', fontWeight: 600, marginBottom: '16px', color: 'var(--color-text-primary)' }}>Amount Details</div>
+                                        {sorted.length === 0 ? (
+                                            <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No account balances yet</div>
+                                        ) : (
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
+                                            <div style={{ position: 'relative', flexShrink: 0 }}>
+                                                <svg width="180" height="180" viewBox="0 0 180 180">
+                                                    {sorted.map(([acc, { amount, color }]) => {
+                                                        const pct = total > 0 ? Math.max(amount, 0) / total : 0
+                                                        const dashLen = pct * circumference
+                                                        const dashOffset = -offset
+                                                        offset += dashLen
+                                                        return (
+                                                            <circle key={acc} cx={cx} cy={cy} r={r} fill="none"
+                                                                stroke={color}
+                                                                strokeWidth={stroke}
+                                                                strokeDasharray={`${dashLen} ${circumference - dashLen}`}
+                                                                strokeDashoffset={dashOffset}
+                                                                transform={`rotate(-90 ${cx} ${cy})`}
+                                                                style={{ transition: 'stroke-dasharray 0.5s ease, stroke-dashoffset 0.5s ease' }}
+                                                            />
+                                                        )
+                                                    })}
+                                                </svg>
+                                                <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center' }}>
+                                                    <div style={{ fontSize: '0.625rem', color: 'var(--color-text-tertiary)' }}>Total</div>
+                                                    <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>৳{total.toLocaleString()}</div>
+                                                </div>
+                                            </div>
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, maxHeight: '180px', overflowY: 'auto' }}>
+                                                {sorted.map(([acc, { amount, color }]) => (
+                                                    <div key={acc} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem' }}>
+                                                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, flexShrink: 0 }} />
+                                                        <span style={{ flex: 1, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc}</span>
+                                                        <span style={{ fontWeight: 600, color: amount < 0 ? '#DC2626' : 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        )}
+                                    </div>
+                                )
+                            })()}
+                    </motion.div>
+
+                    {/* Order Advance section nav: Advance (the income list) | Cashout | Transaction
+                        — nested one level under the "Order Advance" top tab, placed right under
+                        the Income by Source / Amount Details row above. Cash never shows this. */}
+                    {incomeSubTab !== 'cash' && (
+                        <motion.div variants={item} style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+                            {([{ key: 'advance', label: 'Advance' }, { key: 'cashout', label: 'Cashout' }, { key: 'transaction', label: 'Transaction' }] as const).map(opt => (
+                                <button key={opt.key} onClick={() => setIncomeSubTab(opt.key)}
+                                    style={{
+                                        position: 'relative', padding: '6px 14px', borderRadius: '8px', border: 'none',
+                                        fontSize: '0.8125rem', fontWeight: 500, cursor: 'pointer', transition: 'color 0.2s',
+                                        background: incomeSubTab === opt.key ? 'rgba(118,118,128,0.1)' : 'transparent',
+                                        color: incomeSubTab === opt.key ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                                    }}>
+                                    {opt.label}
+                                </button>
+                            ))}
                         </motion.div>
                     )}
 
                     {/* Income Table */}
-                    {loading ? (
+                    {(incomeSubTab === 'cash' || incomeSubTab === 'advance') && (loading ? (
                         <motion.div variants={item} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                             {[1, 2, 3].map(i => (
                                 <div key={i} className="card" style={{ padding: '16px 20px', display: 'flex', alignItems: 'center', gap: '16px' }}>
@@ -1566,6 +1767,108 @@ export default function ExpensesPage() {
                                 </table>
                             </div>
                         </motion.div>
+                    ))}
+
+                    {/* Cashout Table */}
+                    {incomeSubTab === 'cashout' && (
+                        filteredCashouts.length === 0 ? (
+                            <motion.div variants={item} className="card" style={{ textAlign: 'center', padding: '60px 24px' }}>
+                                <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '8px' }}>No cashouts yet</h3>
+                                <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>Click &quot;Cashout&quot; to record one.</p>
+                            </motion.div>
+                        ) : (
+                            <motion.div variants={item} className="card" style={{ overflow: 'hidden', padding: 0 }}>
+                                <div style={{ overflowX: 'auto' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+                                        <thead>
+                                            <tr style={{ borderBottom: '1px solid var(--color-border-light)' }}>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Date</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Account</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Destination</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Category</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>By</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Amount</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {filteredCashouts.map((c, idx) => (
+                                                <tr key={c.id} style={{ borderBottom: idx < filteredCashouts.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
+                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(c.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
+                                                    <td style={{ padding: '10px 16px', color: colorForGateway(c.account) }}>{c.account}</td>
+                                                    <td style={{ padding: '10px 16px', color: colorForGateway(c.destination) }}>{c.destination}</td>
+                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-tertiary)' }}>{c.category || '-'}</td>
+                                                    <td style={{ padding: '10px 16px' }}>
+                                                        {c.creator?.name ? (
+                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 500, background: `${userColorMap[c.creator.name] || '#64748B'}1A`, color: userColorMap[c.creator.name] || '#64748B' }}>
+                                                                {c.creator.name}
+                                                            </span>
+                                                        ) : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
+                                                    </td>
+                                                    <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#F59E0B', fontFamily: 'monospace' }}>৳{Number(c.amount).toLocaleString()}</td>
+                                                    <td style={{ padding: '10px 16px', textAlign: 'right' }}>
+                                                        <button className="btn btn-ghost btn-sm" onClick={() => handleCashoutDelete(c.id)} style={{ padding: '4px', color: '#DC2626' }}>
+                                                            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </motion.div>
+                        )
+                    )}
+
+                    {/* Transaction Table */}
+                    {incomeSubTab === 'transaction' && (
+                        filteredTransactions.length === 0 ? (
+                            <motion.div variants={item} className="card" style={{ textAlign: 'center', padding: '60px 24px' }}>
+                                <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '8px' }}>No transactions yet</h3>
+                                <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>Click &quot;Transaction&quot; to record one.</p>
+                            </motion.div>
+                        ) : (
+                            <motion.div variants={item} className="card" style={{ overflow: 'hidden', padding: 0 }}>
+                                <div style={{ overflowX: 'auto' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+                                        <thead>
+                                            <tr style={{ borderBottom: '1px solid var(--color-border-light)' }}>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Date</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>From</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>To</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Note</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>By</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Amount</th>
+                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {filteredTransactions.map((t, idx) => (
+                                                <tr key={t.id} style={{ borderBottom: idx < filteredTransactions.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
+                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(t.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
+                                                    <td style={{ padding: '10px 16px', color: colorForGateway(t.from_account) }}>{t.from_account}</td>
+                                                    <td style={{ padding: '10px 16px', color: colorForGateway(t.to_account) }}>{t.to_account}</td>
+                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-tertiary)' }}>{t.note || '-'}</td>
+                                                    <td style={{ padding: '10px 16px' }}>
+                                                        {t.creator?.name ? (
+                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 500, background: `${userColorMap[t.creator.name] || '#64748B'}1A`, color: userColorMap[t.creator.name] || '#64748B' }}>
+                                                                {t.creator.name}
+                                                            </span>
+                                                        ) : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
+                                                    </td>
+                                                    <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#6366F1', fontFamily: 'monospace' }}>৳{Number(t.amount).toLocaleString()}</td>
+                                                    <td style={{ padding: '10px 16px', textAlign: 'right' }}>
+                                                        <button className="btn btn-ghost btn-sm" onClick={() => handleTransactionDelete(t.id)} style={{ padding: '4px', color: '#DC2626' }}>
+                                                            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </motion.div>
+                        )
                     )}
 
                 </>
@@ -1638,6 +1941,124 @@ export default function ExpensesPage() {
                                 <button className="btn btn-secondary btn-sm" onClick={() => setShowIncomeModal(false)}>Cancel</button>
                                 <button className="btn btn-sm" style={{ background: '#10B981', color: '#fff', border: 'none' }} onClick={handleIncomeSave} disabled={incomeSaving || !incomeForm.amount || !incomeForm.description.trim()}>
                                     {incomeSaving ? 'Saving...' : 'Add Income'}
+                                </button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* Cashout Modal — withdraws from the chosen Account into the acting admin's own
+                "Allocated Fund" (set on their Members → Edit → Profile, Super Admin only). */}
+            <AnimatePresence>
+                {showCashoutModal && (
+                    <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setShowCashoutModal(false)}>
+                        <motion.div className="modal" initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
+                            onClick={e => e.stopPropagation()} style={{ maxWidth: '440px', width: '100%' }}>
+                            <div className="modal-header">
+                                <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <svg width="20" height="20" viewBox="0 0 20 20" fill="#F59E0B"><path fillRule="evenodd" d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4z" /><path fillRule="evenodd" d="M18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h3a1 1 0 110 2H5a1 1 0 01-1-1z" clipRule="evenodd" /></svg>
+                                    Cashout
+                                </h2>
+                                <button className="btn btn-ghost btn-sm" onClick={() => setShowCashoutModal(false)}>
+                                    <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                                </button>
+                            </div>
+                            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                    <div className="form-group">
+                                        <label className="form-label">Date *</label>
+                                        <ModernDatePicker value={cashoutForm.date} onChange={val => setCashoutForm({ ...cashoutForm, date: val })} />
+                                    </div>
+                                    <div className="form-group">
+                                        <label className="form-label">Amount (৳) *</label>
+                                        <input className="form-input" type="number" value={cashoutForm.amount} onChange={e => setCashoutForm({ ...cashoutForm, amount: e.target.value })} placeholder="Enter amount" />
+                                    </div>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Account *</label>
+                                    <select className="form-input" value={cashoutForm.account} onChange={e => setCashoutForm({ ...cashoutForm, account: e.target.value })}>
+                                        <option value="">Select account...</option>
+                                        {accountOptions.map(a => <option key={a} value={a}>{a}</option>)}
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Category</label>
+                                    <select className="form-input" value={cashoutForm.category} onChange={e => setCashoutForm({ ...cashoutForm, category: e.target.value })}>
+                                        <option value="">Select category...</option>
+                                        {cashoutCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                                    </select>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Note</label>
+                                    <input className="form-input" value={cashoutForm.note} onChange={e => setCashoutForm({ ...cashoutForm, note: e.target.value })} placeholder="Additional notes..." />
+                                </div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', lineHeight: 1.5 }}>
+                                    This moves the amount out of the selected Account and into your own Allocated Fund. If you don&apos;t have one set, ask a Super Admin to set it in Members → Edit → Profile.
+                                </p>
+                            </div>
+                            <div className="modal-footer">
+                                <button className="btn btn-secondary btn-sm" onClick={() => setShowCashoutModal(false)}>Cancel</button>
+                                <button className="btn btn-sm" style={{ background: '#F59E0B', color: '#fff', border: 'none' }} onClick={handleCashoutSave} disabled={cashoutSaving || !cashoutForm.amount || !cashoutForm.account}>
+                                    {cashoutSaving ? 'Saving...' : 'Cashout'}
+                                </button>
+                            </div>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
+            {/* Transaction Modal — moves balance from one Account to another. */}
+            <AnimatePresence>
+                {showTransactionModal && (
+                    <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setShowTransactionModal(false)}>
+                        <motion.div className="modal" initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
+                            onClick={e => e.stopPropagation()} style={{ maxWidth: '440px', width: '100%' }}>
+                            <div className="modal-header">
+                                <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <svg width="20" height="20" viewBox="0 0 20 20" fill="#6366F1"><path fillRule="evenodd" d="M12.293 2.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L13.586 7H3a1 1 0 010-2h10.586l-1.293-1.293a1 1 0 010-1.414zM7.707 10.293a1 1 0 010 1.414L6.414 13H17a1 1 0 110 2H6.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
+                                    Transaction
+                                </h2>
+                                <button className="btn btn-ghost btn-sm" onClick={() => setShowTransactionModal(false)}>
+                                    <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                                </button>
+                            </div>
+                            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                    <div className="form-group">
+                                        <label className="form-label">Date *</label>
+                                        <ModernDatePicker value={transactionForm.date} onChange={val => setTransactionForm({ ...transactionForm, date: val })} />
+                                    </div>
+                                    <div className="form-group">
+                                        <label className="form-label">Amount (৳) *</label>
+                                        <input className="form-input" type="number" value={transactionForm.amount} onChange={e => setTransactionForm({ ...transactionForm, amount: e.target.value })} placeholder="Enter amount" />
+                                    </div>
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                    <div className="form-group">
+                                        <label className="form-label">From *</label>
+                                        <select className="form-input" value={transactionForm.from_account} onChange={e => setTransactionForm({ ...transactionForm, from_account: e.target.value })}>
+                                            <option value="">Select account...</option>
+                                            {accountOptions.map(a => <option key={a} value={a}>{a}</option>)}
+                                        </select>
+                                    </div>
+                                    <div className="form-group">
+                                        <label className="form-label">To *</label>
+                                        <select className="form-input" value={transactionForm.to_account} onChange={e => setTransactionForm({ ...transactionForm, to_account: e.target.value })}>
+                                            <option value="">Select account...</option>
+                                            {accountOptions.map(a => <option key={a} value={a}>{a}</option>)}
+                                        </select>
+                                    </div>
+                                </div>
+                                <div className="form-group">
+                                    <label className="form-label">Note</label>
+                                    <input className="form-input" value={transactionForm.note} onChange={e => setTransactionForm({ ...transactionForm, note: e.target.value })} placeholder="Additional notes..." />
+                                </div>
+                            </div>
+                            <div className="modal-footer">
+                                <button className="btn btn-secondary btn-sm" onClick={() => setShowTransactionModal(false)}>Cancel</button>
+                                <button className="btn btn-sm" style={{ background: '#6366F1', color: '#fff', border: 'none' }} onClick={handleTransactionSave} disabled={transactionSaving || !transactionForm.amount || !transactionForm.from_account || !transactionForm.to_account}>
+                                    {transactionSaving ? 'Saving...' : 'Transfer'}
                                 </button>
                             </div>
                         </motion.div>

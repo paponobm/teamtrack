@@ -371,7 +371,10 @@ model employees {
   salary_increment_effective_month                                       String?                   @db.VarChar(7)
   basic_salary_effective_month                                           String?                   @db.VarChar(7)
   sort_order                                                             Int?
+  allocated_fund                                                         String?
   activity_log                                                           activity_log[]
+  cashouts                                                               cashouts[]
+  fund_transactions                                                      fund_transactions[]
   advances_advances_created_byToemployees                                advances[]                @relation("advances_created_byToemployees")
   advances_advances_employee_idToemployees                               advances[]                @relation("advances_employee_idToemployees")
   salary_payments_salary_payments_created_byToemployees                  salary_payments[]         @relation("salary_payments_created_byToemployees")
@@ -520,6 +523,42 @@ model finance_categories {
   other_finance_categories finance_categories[] @relation("finance_categoriesTofinance_categories")
 }
 
+model cashouts {
+  id                  String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  date                DateTime           @default(dbgenerated("CURRENT_DATE")) @db.Date
+  amount              Decimal            @db.Decimal(12, 2)
+  account             String
+  destination         String
+  category            String?
+  note                String?
+  created_by          String?            @db.Uuid
+  created_at          DateTime?          @default(now()) @db.Timestamptz(6)
+  // The Team Funds (fund_allocations) row this cashout auto-created, increasing the acting
+  // admin's allocated budget by the cashed-out amount — deleting the cashout removes this too,
+  // so Team Funds never keeps a stale allocation for a reversed cashout.
+  fund_allocation_id  String?            @db.Uuid
+  employees           employees?         @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  fund_allocations    fund_allocations?  @relation(fields: [fund_allocation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([created_at(sort: Desc)], map: "idx_cashouts_created_at")
+  @@index([date], map: "idx_cashouts_date")
+}
+
+model fund_transactions {
+  id            String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  date          DateTime   @default(dbgenerated("CURRENT_DATE")) @db.Date
+  amount        Decimal    @db.Decimal(12, 2)
+  from_account  String
+  to_account    String
+  note          String?
+  created_by    String?    @db.Uuid
+  created_at    DateTime?  @default(now()) @db.Timestamptz(6)
+  employees     employees? @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([created_at(sort: Desc)], map: "idx_fund_transactions_created_at")
+  @@index([date], map: "idx_fund_transactions_date")
+}
+
 model finance_funds {
   id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name       String
@@ -557,6 +596,7 @@ model fund_allocations {
   created_at                                         DateTime   @default(now()) @db.Timestamptz(6)
   employees_fund_allocations_allocated_byToemployees employees? @relation("fund_allocations_allocated_byToemployees", fields: [allocated_by], references: [id], onUpdate: NoAction)
   employees_fund_allocations_employee_idToemployees  employees  @relation("fund_allocations_employee_idToemployees", fields: [employee_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  cashouts                                            cashouts[]
 
   @@index([created_at(sort: Desc)], map: "idx_fund_allocations_created_at")
   @@index([employee_id], map: "idx_fund_allocations_employee")

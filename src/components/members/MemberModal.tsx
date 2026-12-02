@@ -36,6 +36,7 @@ interface MemberModalProps {
         salary_increment_effective_month?: string | null
         festival_bonus_percentage?: number | null
         festival_bonus_months?: number[] | null
+        allocated_fund?: string | null
     } | null
     departments: { id: string; name: string }[]
     roles: { id: string; name: string; level: number }[]
@@ -145,11 +146,32 @@ export default function MemberModal({ member, departments, roles, onClose, onSav
         monthly_leave_allowance: String(member?.monthly_leave_allowance ?? 4),
         cv_url: member?.cv_url || '',
         avatar_url: member?.avatar_url || '',
+        allocated_fund: member?.allocated_fund || '',
     })
 
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
     const [avatarUploading, setAvatarUploading] = useState(false)
+
+    // Allocated Fund dropdown (Finance section, Super Admin only) — same account vocabulary
+    // (Funds + the legacy mobile-banking numbers) the Expense Hub's Fund (Method) picker uses,
+    // so an admin's cashout destination lines up with the accounts shown on the Income Hub.
+    const [allocatedFundOptions, setAllocatedFundOptions] = useState<string[]>([])
+    useEffect(() => {
+        if (!isSuperAdmin) return
+        const fetchFunds = async () => {
+            try {
+                const res = await fetch('/api/finance/funds')
+                if (res.ok) {
+                    const data: { name: string }[] = await res.json()
+                    const legacy = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401251704)', 'bKash - Boss(01835251704)', 'Rocket(01835217045)', 'Nagad(01601251704)', 'Bank', 'Cash']
+                    const names = data.map(f => f.name)
+                    setAllocatedFundOptions([...names, ...legacy.filter(m => !names.includes(m))])
+                }
+            } catch { /* non-critical — field still works with whatever's already set */ }
+        }
+        fetchFunds()
+    }, [isSuperAdmin])
 
     // Password reset state
     const [showResetPwdForm, setShowResetPwdForm] = useState(false)
@@ -378,6 +400,7 @@ export default function MemberModal({ member, departments, roles, onClose, onSav
                     monthly_leave_allowance: form.monthly_leave_allowance ? Number(form.monthly_leave_allowance) : 4,
                     cv_url: form.cv_url || null,
                     avatar_url: form.avatar_url || null,
+                    allocated_fund: form.allocated_fund || null,
                 }
                 : { ...form, monthly_leave_allowance: form.monthly_leave_allowance ? Number(form.monthly_leave_allowance) : 4 }
 
@@ -698,6 +721,21 @@ export default function MemberModal({ member, departments, roles, onClose, onSav
                                             </div>
                                         </div>
                                     </div>
+
+                                    {/* Section: Finance — Super Admin only. The account a Cashout
+                                        from the Income Hub lands in when THIS admin performs it. */}
+                                    {isSuperAdmin && (
+                                        <div style={sectionStyle}>
+                                            <div style={sectionTitle}>Finance</div>
+                                            <div className="input-group">
+                                                <label className="input-label" htmlFor="allocated_fund">Allocated Fund (Cashout destination)</label>
+                                                <select className="input" id="allocated_fund" name="allocated_fund" value={form.allocated_fund} onChange={handleChange}>
+                                                    <option value="">Not set</option>
+                                                    {allocatedFundOptions.map(name => <option key={name} value={name}>{name}</option>)}
+                                                </select>
+                                            </div>
+                                        </div>
+                                    )}
 
                                     {/* Section: Schedule */}
                                     <div style={sectionStyle}>

@@ -18,7 +18,8 @@ export async function GET() {
     const [{ rows: allocations }, { rows: paid }, { rows: emps }] = await Promise.all([
         db.query(
             `SELECT fa.id, fa.employee_id, fa.amount, fa.note, fa.created_at,
-                json_build_object('id', al.id, 'name', al.name) AS allocator
+                json_build_object('id', al.id, 'name', al.name) AS allocator,
+                EXISTS (SELECT 1 FROM cashouts c WHERE c.fund_allocation_id = fa.id) AS is_from_cashout
              FROM fund_allocations fa LEFT JOIN employees al ON al.id = fa.allocated_by
              ORDER BY fa.created_at DESC`
         ),
@@ -85,18 +86,23 @@ export async function GET() {
             note: a.note,
             allocated_by: a.allocator?.name,
             created_at: a.created_at,
+            is_from_cashout: a.is_from_cashout,
         })),
         totals,
     })
 }
 
-// POST /api/funds - allocate a fund to an admin (Super Admin only)
+// POST /api/funds - allocate a fund. A Super Admin can allocate to any admin; a plain Admin can
+// only ever self-allocate (any employee_id they send is ignored and forced to their own id) —
+// this is the "transparent gamified overview" self-service path, distinct from the Super Admin's
+// ability to fund someone else.
 export async function POST(request: Request) {
-    const auth = await requireAuth(2) // Super Admin only
+    const auth = await requireAuth(3) // Admin+
     if (!isAuthed(auth)) return auth
 
+    const isSuperAdmin = auth.employee.roleLevel <= 2
     const body = await request.json()
-    const employeeId = body.employee_id
+    const employeeId = isSuperAdmin ? body.employee_id : auth.employee.id
     const amount = Number(body.amount)
     if (!employeeId || !amount || amount <= 0) {
         return NextResponse.json({ error: 'A recipient and a positive amount are required' }, { status: 400 })
@@ -117,6 +123,14 @@ export async function DELETE(request: Request) {
 
     const id = new URL(request.url).searchParams.get('id')
     if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
+
+    // A Cashout auto-creates this allocation and deletes it again when the Cashout itself is
+    // deleted (see /api/finance/cashouts) — removing it straight from here would desync the two,
+    // leaving the Cashout in the Income Hub with no matching Team Funds credit.
+    const { rows: [linked] } = await auth.db.query(`SELECT 1 FROM cashouts WHERE fund_allocation_id = $1`, [id])
+    if (linked) {
+        return NextResponse.json({ error: 'This allocation came from a Cashout — delete that Cashout instead (Income Hub → Order Advance → Cashout).' }, { status: 400 })
+    }
 
     await auth.db.query(`DELETE FROM fund_allocations WHERE id = $1`, [id])
     return NextResponse.json({ success: true })
