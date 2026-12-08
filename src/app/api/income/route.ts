@@ -42,8 +42,8 @@ export async function POST(request: Request) {
     const body = await request.json()
 
     const { rows: [data] } = await auth.db.query(
-        `INSERT INTO income (date, description, amount, source, fund_id, note, business_name, added_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        `INSERT INTO income (date, description, amount, source, fund_id, note, business_name, added_by, invoice_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
         [
             body.date || new Date().toISOString().split('T')[0],
             body.description || null,
@@ -53,6 +53,8 @@ export async function POST(request: Request) {
             body.note || null,
             body.business_name || null,
             auth.employee.id,
+            // Order / invoice number — the Add Income forms send it; it used to be dropped here.
+            typeof body.invoice_id === 'string' && body.invoice_id.trim() ? body.invoice_id.trim() : null,
         ]
     )
 

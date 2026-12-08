@@ -20,6 +20,7 @@ import AdvanceManager from '@/components/finance/AdvanceManager'
 import ProvidentFundManager from '@/components/finance/ProvidentFundManager'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
 import AccountsTransfers from '@/components/finance/AccountsTransfers'
+import IncomeHub from '@/components/finance/IncomeHub'
 
 interface Expense {
     id: string
@@ -70,57 +71,6 @@ const paymentMethods = ['bKash - Personal(01601251704)', 'bKash - Merchant(01401
 // fund) — a separate, smaller list from the main Expense `categories` above, since a cashout
 // isn't a company expense.
 const cashoutCategories = ['Salary Withdrawal', 'Personal Withdrawal', 'Office Expense']
-
-// Income Hub's Source column: distinct color per source, and for 'Order Advance' entries the
-// specific gateway used (stashed in `note` as "Paid via <gateway>" by verify-advance/route.ts)
-// is surfaced too, so different bKash numbers/other gateways are visually distinguishable even
-// though they all share the one 'Order Advance' source value. Each exact gateway string (e.g.
-// "bKash - Personal(...)" vs "bKash - Merchant(...)") gets its own color via a hash into this
-// palette, rather than grouping every bKash number under one shared bKash color.
-const INCOME_SOURCE_COLORS: Record<string, string> = {
-    'Order Advance': '#0EA5E9',
-    'Product Sell': '#8B5CF6',
-    'Monthly_Budget': '#3B82F6',
-}
-// Maximally distinct colors first (not a hash) — assigned in the order each gateway is first
-// seen, so two similar-looking gateway names (e.g. two bKash numbers) never land on two shades
-// of the same hue the way a hash can. Cached across renders so a gateway keeps its color once
-// assigned, instead of shuffling as the income list changes.
-const INCOME_CHART_PALETTE = ['#E2136E', '#2563EB', '#F7941D', '#10B981', '#8C3494', '#F59E0B', '#6366F1', '#14B8A6', '#F97316', '#84CC16', '#EC4899', '#0EA5E9']
-const incomeGatewayColorCache = new Map<string, string>()
-function colorForGateway(gateway: string): string {
-    const cached = incomeGatewayColorCache.get(gateway)
-    if (cached) return cached
-    const color = INCOME_CHART_PALETTE[incomeGatewayColorCache.size % INCOME_CHART_PALETTE.length]
-    incomeGatewayColorCache.set(gateway, color)
-    return color
-}
-// The Amount column deliberately groups by provider (bKash, Rocket, Nagad, Bank, Cash) rather
-// than by the specific number — "bKash - Personal(...)", "bKash - Merchant(...)" and
-// "bKash - Boss(...)" are all still bKash money, so their amounts all share bKash's pink. Only
-// the Source badge (via colorForGateway above) tells the specific numbers apart.
-const INCOME_PROVIDER_COLORS: Record<string, string> = {
-    'bKash': '#E2136E',
-    'Rocket': '#8C3494',
-    'Nagad': '#F7941D',
-    'Bank': '#2563EB',
-    'Cash': '#10B981',
-}
-function colorForProvider(gateway: string): string | null {
-    const provider = Object.keys(INCOME_PROVIDER_COLORS).find(p => gateway.startsWith(p))
-    return provider ? INCOME_PROVIDER_COLORS[provider] : null
-}
-function getIncomeSourceDisplay(inc: { source: string | null; note: string | null }): { label: string; base: string; detail: string | null; color: string; amountColor: string } {
-    const base = inc.source || 'Other'
-    const gatewayMatch = base === 'Order Advance' ? inc.note?.match(/^Paid via (.+)$/) : null
-    if (gatewayMatch) {
-        const gateway = gatewayMatch[1]
-        const badgeColor = colorForGateway(gateway)
-        return { label: `${base} (${gateway})`, base, detail: gateway, color: badgeColor, amountColor: colorForProvider(gateway) || badgeColor }
-    }
-    const color = INCOME_SOURCE_COLORS[base] || '#6B7280'
-    return { label: base, base, detail: null, color, amountColor: color }
-}
 
 const filterTabs = [
     { key: 'all', label: 'All' },
@@ -173,29 +123,6 @@ interface IncomeEntry {
     created_at: string
 }
 
-interface CashoutEntry {
-    id: string
-    date: string
-    amount: string | number
-    account: string
-    destination: string
-    category: string | null
-    note: string | null
-    creator: { id: string; name: string } | null
-    created_at: string
-}
-
-interface FundTransactionEntry {
-    id: string
-    date: string
-    amount: string | number
-    from_account: string
-    to_account: string
-    note: string | null
-    creator: { id: string; name: string } | null
-    created_at: string
-}
-
 export default function ExpensesPage() {
     const { data: perms, isLoading: permsLoading } = usePermissions()
     const toast = useToast()
@@ -242,16 +169,9 @@ export default function ExpensesPage() {
     const [addFromHub, setAddFromHub] = useState(false)
     const [showAddAccount, setShowAddAccount] = useState(false)
     const [settingsCategories, setSettingsCategories] = useState<string[]>([])
-    const [incomeSearchQuery, setIncomeSearchQuery] = useState('')
-    // Income Hub's own split: 'Order Advance' is auto-mirrored from verified Work Log advances
-    // (read-only here, no Add Income button), 'Cash' is everything manually recorded, 'Cashout'
-    // and 'Transaction' are the two account-to-account money movements below.
-    const [incomeSubTab, setIncomeSubTab] = useState<'advance' | 'cash' | 'cashout' | 'transaction'>('cash')
     // Cashout: withdraws from the chosen Account into the acting admin's own allocated fund
     // (set on their Members profile). Transaction: moves balance from one Account to another.
     // Both share the Income Hub's date filter for their own list below, same as Cash/Advance.
-    const [cashouts, setCashouts] = useState<CashoutEntry[]>([])
-    const [fundTransactions, setFundTransactions] = useState<FundTransactionEntry[]>([])
     const [showCashoutModal, setShowCashoutModal] = useState(false)
     const [cashoutForm, setCashoutForm] = useState(emptyCashoutForm)
     const [cashoutSaving, setCashoutSaving] = useState(false)
@@ -262,7 +182,6 @@ export default function ExpensesPage() {
     // deliberately ignores the Today/Week/Month/Custom filter AND the per-admin income/expense
     // privacy scoping (see /api/finance/account-balances): an account's balance is a shared
     // company fact, not personal data, so every admin sees the same true org-wide number.
-    const [accountBalances, setAccountBalances] = useState<{ account: string; amount: number }[]>([])
     // Bulk-approve pending expenses (Super Admin only)
     const [selectedIds, setSelectedIds] = useState<string[]>([])
     const [bulkApproving, setBulkApproving] = useState(false)
@@ -323,37 +242,14 @@ export default function ExpensesPage() {
                 setIncomeEntries(incData.entries || [])
                 setTotalIncome(incData.totalIncome || 0)
             }
-            // Cashout/Transaction lists share this same date range.
-            const dateParams = new URLSearchParams()
-            if (params.get('start_date')) dateParams.set('start_date', params.get('start_date')!)
-            if (params.get('end_date')) dateParams.set('end_date', params.get('end_date')!)
-            const [coRes, txRes] = await Promise.all([
-                fetch(`/api/finance/cashouts?${dateParams}`),
-                fetch(`/api/finance/fund-transactions?${dateParams}`),
-            ])
-            if (coRes.ok) setCashouts((await coRes.json()).entries || [])
-            if (txRes.ok) setFundTransactions((await txRes.json()).entries || [])
         } catch { console.error('Failed to fetch') }
         finally { setLoading(false) }
     }, [dateRange, refDate, customStart, customEnd, filterSubmitter])
-
-    // Backs the "Amount Details" card's per-account balances — kept separate from fetchExpenses
-    // above (which respects the date filter and per-admin scoping) and re-run after any mutation
-    // that could change a balance (new/deleted income, expense, cashout, transaction).
-    const fetchAllTimeBalances = useCallback(async () => {
-        try {
-            const res = await fetch('/api/finance/account-balances')
-            if (res.ok) setAccountBalances((await res.json()).balances || [])
-        } catch { console.error('Failed to fetch account balances') }
-    }, [])
 
     useEffect(() => {
         fetchExpenses()
     }, [fetchExpenses])
 
-    useEffect(() => {
-        fetchAllTimeBalances()
-    }, [fetchAllTimeBalances])
 
     // Drop any bulk-approve selection that's no longer visible after a tab/filter switch.
     useEffect(() => {
@@ -432,7 +328,7 @@ export default function ExpensesPage() {
                     if (saved?.auto_approve_skipped) toast.error(saved.auto_approve_skipped)
                     else if (saved?.payment_status === 'paid') toast.success('Expense added and approved')
                 }
-                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                await fetchExpenses()
                 setManagerFundsKey(k => k + 1)
                 setShowModal(false)
             } else {
@@ -451,7 +347,7 @@ export default function ExpensesPage() {
         })
         if (!res.ok) { const e = await res.json().catch(() => ({})); toast.error(e.error || 'Failed to update expense'); return }
         toast.success(`Expense ${status}`)
-        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+        await fetchExpenses()
     }
 
     const handleBulkApprove = async () => {
@@ -472,7 +368,7 @@ export default function ExpensesPage() {
                 toast.success(`Approved ${result.approved} expense(s)`)
             }
             setSelectedIds([])
-            await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+            await fetchExpenses()
         } catch {
             toast.error('Failed to approve expenses')
         } finally {
@@ -486,13 +382,7 @@ export default function ExpensesPage() {
         if (!res.ok) { const e = await res.json().catch(() => ({})); toast.error(e.error || 'Failed to delete expense'); return }
         toast.success('Expense deleted')
         setManagerFundsKey(k => k + 1)
-        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
-    }
-
-    const handleIncomeDelete = async (id: string) => {
-        if (!confirm('Delete this income entry?')) return
-        await fetch(`/api/income?id=${id}`, { method: 'DELETE' })
-        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+        await fetchExpenses()
     }
 
     const handleCashoutSave = async () => {
@@ -502,7 +392,7 @@ export default function ExpensesPage() {
             const res = await fetch('/api/finance/cashouts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...cashoutForm, amount: Number(cashoutForm.amount) }) })
             if (res.ok) {
                 toast.success('Cashout recorded')
-                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                await fetchExpenses()
                 setShowCashoutModal(false)
                 setCashoutForm(emptyCashoutForm)
             } else {
@@ -513,12 +403,6 @@ export default function ExpensesPage() {
         finally { setCashoutSaving(false) }
     }
 
-    const handleCashoutDelete = async (id: string) => {
-        if (!confirm('Delete this cashout entry?')) return
-        await fetch(`/api/finance/cashouts?id=${id}`, { method: 'DELETE' })
-        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
-    }
-
     const handleTransactionSave = async () => {
         if (!transactionForm.amount || !transactionForm.from_account || !transactionForm.to_account) return
         if (transactionForm.from_account === transactionForm.to_account) { toast.error('From and To accounts must be different'); return }
@@ -527,7 +411,7 @@ export default function ExpensesPage() {
             const res = await fetch('/api/finance/fund-transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...transactionForm, amount: Number(transactionForm.amount) }) })
             if (res.ok) {
                 toast.success('Transaction recorded')
-                await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                await fetchExpenses()
                 setShowTransactionModal(false)
                 setTransactionForm(emptyTransactionForm)
             } else {
@@ -536,12 +420,6 @@ export default function ExpensesPage() {
             }
         } catch { toast.error('Failed to record transaction') }
         finally { setTransactionSaving(false) }
-    }
-
-    const handleTransactionDelete = async (id: string) => {
-        if (!confirm('Delete this transaction?')) return
-        await fetch(`/api/finance/fund-transactions?id=${id}`, { method: 'DELETE' })
-        await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
     }
 
     // Same color per category everywhere on this page — built once here (same "highest total
@@ -597,7 +475,7 @@ export default function ExpensesPage() {
         setIncomeSaving(true)
         try {
             const res = await fetch('/api/income', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...incomeForm, amount: Number(incomeForm.amount) }) })
-            if (res.ok) { await Promise.all([fetchExpenses(), fetchAllTimeBalances()]); setShowIncomeModal(false); setIncomeForm(emptyIncomeForm) }
+            if (res.ok) { await fetchExpenses(); setShowIncomeModal(false); setIncomeForm(emptyIncomeForm) }
             else { const d = await res.json(); alert(d.error || 'Failed') }
         } catch { console.error('Failed') }
         finally { setIncomeSaving(false) }
@@ -615,7 +493,7 @@ export default function ExpensesPage() {
             const res = existingBudget
                 ? await fetch('/api/income', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: existingBudget.id, amount: Number(budgetAmount) }) })
                 : await fetch('/api/income', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: refDate, amount: Number(budgetAmount), description: 'Monthly Budget allocation', source: 'Monthly_Budget', note: 'System Budget' }) })
-            if (res.ok) { await Promise.all([fetchExpenses(), fetchAllTimeBalances()]); setShowBudgetModal(false); setBudgetAmount('') }
+            if (res.ok) { await fetchExpenses(); setShowBudgetModal(false); setBudgetAmount('') }
             else { const d = await res.json(); alert(d.error || 'Failed') }
         } catch { console.error('Failed') }
         finally { setIncomeSaving(false) }
@@ -646,52 +524,9 @@ export default function ExpensesPage() {
         { label: 'Pending', value: `৳${stats.pending.toLocaleString()}`, sub: 'Awaiting approval', color: '#F59E0B' },
     ]
 
-    // Verified advance payments from Work Log orders (POST /api/work-log/[id]/verify-advance
-    // mirrors each one into `income` with source: 'Order Advance' — see migration
-    // 067_income_work_entry_link.sql) — same figure Work Log's own "Verified Advance Payment"
-    // card shows, surfaced here too since it's now real income.
-    const verifiedAdvanceIncome = regularIncome.filter(e => e.source === 'Order Advance')
-    const totalVerifiedAdvance = verifiedAdvanceIncome.reduce((s, e) => s + (Number(e.amount) || 0), 0)
-
-    // Income tab cards — income-only figures, same card styling as Expenses.
-    const incomeStatCards = [
-        { label: 'Total Income', value: `৳${totalRealIncome.toLocaleString()}`, sub: `${regularIncome.length} entries`, color: '#10B981' },
-        { label: 'Verified Advance', value: `৳${totalVerifiedAdvance.toLocaleString()}`, sub: `${verifiedAdvanceIncome.length} order(s)`, color: '#0EA5E9' },
-    ]
-
-    // "Amount Details" card: each account's real running balance — org-wide (every admin's
-    // records, see /api/finance/account-balances) and ALL-TIME (ignores the page's date filter),
-    // so it always reflects the true current balance rather than one admin's personal slice of
-    // the selected period.
-    const allTimeAccountBalances: [string, { amount: number; color: string }][] =
-        accountBalances.map(({ account, amount }) => [account, { amount, color: colorForGateway(account) }])
-
     // Same account vocabulary as the Expense Hub's Fund (Method) picker — real Funds first,
     // then the legacy mobile-banking numbers not already represented by a Fund.
     const accountOptions = [...funds.map(f => f.name), ...paymentMethods.filter(pm => !funds.some(f => f.name === pm))]
-
-    // Cash = everything that isn't an auto-mirrored Order Advance (i.e. manually added income,
-    // plus Product Sell, which is likewise auto-mirrored but has no tab of its own here).
-    const cashIncome = regularIncome.filter(e => e.source !== 'Order Advance')
-    const incomeBySubTab = incomeSubTab === 'advance' ? verifiedAdvanceIncome : incomeSubTab === 'cash' ? cashIncome : []
-
-    const filteredIncome = incomeBySubTab.filter(e => {
-        if (!incomeSearchQuery) return true
-        const q = incomeSearchQuery.toLowerCase()
-        return (e.description || '').toLowerCase().includes(q) || (e.source || '').toLowerCase().includes(q)
-    })
-
-    const filteredCashouts = cashouts.filter(c => {
-        if (!incomeSearchQuery) return true
-        const q = incomeSearchQuery.toLowerCase()
-        return c.account.toLowerCase().includes(q) || c.destination.toLowerCase().includes(q) || (c.category || '').toLowerCase().includes(q) || (c.note || '').toLowerCase().includes(q)
-    })
-
-    const filteredTransactions = fundTransactions.filter(t => {
-        if (!incomeSearchQuery) return true
-        const q = incomeSearchQuery.toLowerCase()
-        return t.from_account.toLowerCase().includes(q) || t.to_account.toLowerCase().includes(q) || (t.note || '').toLowerCase().includes(q)
-    })
 
     // The master tab (Expenses | Income | Reports) is derived from activeTab rather than a
     // separate state — every previous single-level tab id except 'income'/'reports' (i.e.
@@ -706,7 +541,7 @@ export default function ExpensesPage() {
     // The page identity flexes with whichever master tab is active.
     const HUB_META: Record<MasterTab, { title: string; subtitle: string }> = {
         overview: { title: 'Overview', subtitle: 'A single snapshot of money in, money out, and what is left.' },
-        income: { title: 'Income Hub', subtitle: 'Record and track all incoming revenue.' },
+        income: { title: 'Income Hub', subtitle: 'Three sources only: Cash, Order Advance and Courier. Transfers and cash-outs live in Accounts.' },
         expenses: { title: 'Expense Hub', subtitle: 'Track, approve, and manage every company expense.' },
         managerFunds: { title: 'Manager Funds', subtitle: 'Money you hand to the Manager or AGM, what they spent from it, and what is left in their hand.' },
         accounts: { title: 'Accounts & Transfers', subtitle: 'Moving money between your own wallets is not income or expense — only the fee is an expense.' },
@@ -885,21 +720,15 @@ export default function ExpensesPage() {
                             Give fund
                         </button>
                     )}
-                    {masterTab === 'income' && isAdmin && incomeSubTab === 'cash' && (
-                        <button className="btn btn-sm" style={{ background: '#10B981', color: '#fff', border: 'none' }} onClick={() => { setIncomeForm(emptyIncomeForm); setShowIncomeModal(true) }}>
-                            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
-                            Add Income
-                        </button>
-                    )}
-                    {masterTab === 'income' && isAdmin && incomeSubTab !== 'cash' && (
+                    {masterTab === 'income' && isAdmin && (
                         <>
-                            <button className="btn btn-sm" style={{ background: '#F59E0B', color: '#fff', border: 'none' }} onClick={() => { setCashoutForm(emptyCashoutForm); setShowCashoutModal(true) }}>
-                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4z" /><path fillRule="evenodd" d="M18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h3a1 1 0 110 2H5a1 1 0 01-1-1z" clipRule="evenodd" /></svg>
-                                Cashout
+                            <button className="btn btn-sm btn-secondary" disabled title="Coming soon" style={{ opacity: 0.7 }}>
+                                Upload courier invoice
+                                <span style={{ fontSize: '0.625rem', fontWeight: 700, textTransform: 'uppercase', padding: '2px 6px', borderRadius: '999px', background: 'rgba(15,118,110,0.1)', color: '#0F766E' }}>Soon</span>
                             </button>
-                            <button className="btn btn-sm" style={{ background: '#6366F1', color: '#fff', border: 'none' }} onClick={() => { setTransactionForm(emptyTransactionForm); setShowTransactionModal(true) }}>
+                            <button className="btn btn-sm" style={{ background: '#0F766E', color: '#fff', border: 'none' }} onClick={() => setActiveTab('accounts')}>
                                 <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M12.293 2.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L13.586 7H3a1 1 0 010-2h10.586l-1.293-1.293a1 1 0 010-1.414zM7.707 10.293a1 1 0 010 1.414L6.414 13H17a1 1 0 110 2H6.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
-                                Transaction
+                                Transfer / Cash Out
                             </button>
                         </>
                     )}
@@ -962,7 +791,7 @@ export default function ExpensesPage() {
                 onFundHolderChange={setIsFundHolder} />}
             {activeTab === 'accounts' && isAdmin && (
                 <AccountsTransfers addAccountOpen={showAddAccount} onAddAccountClose={() => setShowAddAccount(false)}
-                    onChanged={() => { setManagerFundsKey(k => k + 1); fetchAllTimeBalances() }} />
+                    onChanged={() => setManagerFundsKey(k => k + 1)} />
             )}
             {isComingSoon && (
                 <motion.div variants={item} style={{
@@ -1592,422 +1421,9 @@ export default function ExpensesPage() {
                 )}
             </AnimatePresence>
 
-            {/* Income tab — mirrors the Expenses tab's structure (cards → date filter →
-                search → table), per its own clean foundation: no expense-specific logic
-                copied in, just the same visual pattern applied to the existing income data/
-                handlers that already lived on this page. */}
-            {activeTab === 'income' && isAdmin && (
-                <>
-                    <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '24px' }}>
-                        {incomeStatCards.map(s => (
-                            <div key={s.label} className="card" style={{ padding: '16px 20px' }}>
-                                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginBottom: '4px' }}>{s.label}</div>
-                                <div style={{ fontSize: '1.375rem', fontWeight: 700, color: s.color, lineHeight: 1.2 }}>{s.value}</div>
-                                <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>{s.sub}</div>
-                            </div>
-                        ))}
-                    </motion.div>
-
-                    {/* Cash (manually recorded income, plus Product Sell) vs Order Advance
-                        (auto-mirrored from verified Work Log advances, read-only — no Add Income
-                        here, plus its own Cashout/Transaction sections below) — same underline
-                        sub-nav visual pattern as the Expenses tab's own Overview/Budgets/Funds/...
-                        tab bar above. */}
-                    <motion.div variants={item} style={{ display: 'flex', gap: '24px', borderBottom: '1px solid var(--color-border-light)', marginBottom: '20px' }}>
-                        {([{ key: 'cash', label: 'Cash' }, { key: 'advance', label: 'Order Advance' }] as const).map(opt => {
-                            const isActive = opt.key === 'cash' ? incomeSubTab === 'cash' : incomeSubTab !== 'cash'
-                            return (
-                                <button
-                                    key={opt.key}
-                                    onClick={() => setIncomeSubTab(opt.key)}
-                                    style={{
-                                        background: 'none', border: 'none', padding: '0 0 10px 0',
-                                        fontSize: '0.9375rem', fontWeight: isActive ? 600 : 500,
-                                        color: isActive ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
-                                        cursor: 'pointer', position: 'relative'
-                                    }}
-                                >
-                                    {opt.label}
-                                    {isActive && (
-                                        <motion.div layoutId="incSubTab" style={{ position: 'absolute', bottom: '-1px', left: 0, right: 0, height: '2px', background: '#0070f3', borderRadius: '2px' }} />
-                                    )}
-                                </button>
-                            )
-                        })}
-                    </motion.div>
-
-                    {/* Date Range Filter — shares dateRange/refDate/customStart/customEnd with
-                        the Expenses tab: fetchExpenses() already pulls both expenses and
-                        income for the same window in one pass, so this stays one filter, not
-                        two independent ones that could drift apart. */}
-                    <motion.div variants={item} style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px', flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', position: 'relative', background: 'rgba(118,118,128,0.08)', borderRadius: '10px', padding: '2px' }}>
-                            {([{ key: 'today', label: 'Today' }, { key: 'week', label: 'This Week' }, { key: 'month', label: 'This Month' }, { key: 'lastMonth', label: 'Last Month' }, { key: 'custom', label: 'Custom' }] as const).map(opt => (
-                                <button key={opt.key} onClick={() => setDateRange(opt.key)}
-                                    style={{ position: 'relative', padding: '6px 14px', borderRadius: '8px', border: 'none', fontSize: '0.8125rem', fontWeight: 500, background: 'transparent', color: dateRange === opt.key ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)', cursor: 'pointer', transition: 'color 0.2s', zIndex: 1 }}>
-                                    {dateRange === opt.key && (
-                                        <motion.div layoutId="incDateTab" style={{ position: 'absolute', inset: 0, background: 'var(--color-bg-primary)', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }} transition={{ type: 'spring', stiffness: 400, damping: 30 }} />
-                                    )}
-                                    <span style={{ position: 'relative', zIndex: 1 }}>{opt.label}</span>
-                                </button>
-                            ))}
-                        </div>
-                        {(dateRange === 'today' || dateRange === 'week' || dateRange === 'month') && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--color-surface)', border: '1px solid var(--color-border-light)', borderRadius: '10px', padding: '4px' }}>
-                                <button className="btn btn-ghost btn-icon" onClick={() => {
-                                    const d = new Date(refDate); d.setDate(d.getDate() - (dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 1)); setRefDate(getLocalDateString(d))
-                                }} style={{ borderRadius: '8px' }}>
-                                    <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
-                                </button>
-                                <div style={{ width: '160px' }}>
-                                    <ModernDatePicker value={refDate} onChange={setRefDate} />
-                                </div>
-                                <button className="btn btn-ghost btn-icon" onClick={() => {
-                                    const d = new Date(refDate); d.setDate(d.getDate() + (dateRange === 'week' ? 7 : dateRange === 'month' ? 30 : 1)); setRefDate(getLocalDateString(d))
-                                }} style={{ borderRadius: '8px' }}>
-                                    <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clipRule="evenodd" /></svg>
-                                </button>
-                            </div>
-                        )}
-                        {dateRange === 'custom' && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{ width: '150px' }}><ModernDatePicker value={customStart} onChange={setCustomStart} placeholder="Start Date" /></div>
-                                <span style={{ color: 'var(--color-text-tertiary)', fontSize: '0.8125rem' }}>to</span>
-                                <div style={{ width: '150px' }}><ModernDatePicker value={customEnd} onChange={setCustomEnd} placeholder="End Date" /></div>
-                            </div>
-                        )}
-                        {dateRange === 'lastMonth' && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{ width: '150px' }}><ModernDatePicker value={getLastMonthRange().start} onChange={() => {}} disabled /></div>
-                                <span style={{ color: 'var(--color-text-tertiary)', fontSize: '0.8125rem' }}>to</span>
-                                <div style={{ width: '150px' }}><ModernDatePicker value={getLastMonthRange().end} onChange={() => {}} disabled /></div>
-                            </div>
-                        )}
-                    </motion.div>
-
-                    {/* Search */}
-                    <motion.div variants={item} style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '24px', flexWrap: 'wrap' }}>
-                        <div style={{ flex: 1, minWidth: '200px', maxWidth: '300px' }}>
-                            <div style={{ position: 'relative' }}>
-                                <svg width="15" height="15" viewBox="0 0 20 20" fill="var(--color-text-tertiary)" style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', opacity: 0.5 }}>
-                                    <path fillRule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clipRule="evenodd" />
-                                </svg>
-                                <input className="form-input" type="text" placeholder="Search income..."
-                                    value={incomeSearchQuery} onChange={e => setIncomeSearchQuery(e.target.value)}
-                                    style={{ paddingLeft: '34px', height: '36px', fontSize: '0.8125rem', background: 'rgba(118,118,128,0.08)', border: 'none', borderRadius: '10px' }}
-                                />
-                            </div>
-                        </div>
-                    </motion.div>
-
-                    {/* Donut Chart: By Source — same visual pattern as the Expenses tab's "By
-                        Category" chart, grouping by getIncomeSourceDisplay's label (an 'Order
-                        Advance' entry splits out by its specific gateway, e.g. "Order Advance
-                        (bKash - Personal(...))", rather than lumping every advance into one
-                        slice regardless of which gateway received it), using that same helper's
-                        color so a slice always matches its pill color in the table below. Beside
-                        it: "Amount Details" — each account's real running balance, deliberately
-                        ALL-TIME (ignores the date filter above) with its own pie chart, so it's
-                        never just a snapshot of the currently selected period. Shown for every
-                        Income Hub view (Cash and all three Order Advance sections below), since
-                        Amount Details is always-true account data. */}
-                    <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-                        {(() => {
-                                const sourceBreakdown: Record<string, { amount: number; color: string }> = {}
-                                incomeBySubTab.forEach(e => {
-                                    const { label, color } = getIncomeSourceDisplay(e)
-                                    if (!sourceBreakdown[label]) sourceBreakdown[label] = { amount: 0, color }
-                                    sourceBreakdown[label].amount += (Number(e.amount) || 0)
-                                })
-                                const sorted = Object.entries(sourceBreakdown).sort((a, b) => b[1].amount - a[1].amount)
-                                const total = sorted.reduce((s, [, v]) => s + v.amount, 0)
-                                const r = 70, cx = 90, cy = 90, stroke = 28
-                                const circumference = 2 * Math.PI * r
-                                let offset = 0
-                                return (
-                                    <div className="card" style={{ padding: '20px' }}>
-                                        <div style={{ fontSize: '0.875rem', fontWeight: 600, marginBottom: '16px', color: 'var(--color-text-primary)' }}>Income by Source</div>
-                                        {sorted.length === 0 ? (
-                                            <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No income in this period</div>
-                                        ) : (
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
-                                            <div style={{ position: 'relative', flexShrink: 0 }}>
-                                                <svg width="180" height="180" viewBox="0 0 180 180">
-                                                    {sorted.map(([src, { amount, color }]) => {
-                                                        const pct = total > 0 ? amount / total : 0
-                                                        const dashLen = pct * circumference
-                                                        const dashOffset = -offset
-                                                        offset += dashLen
-                                                        return (
-                                                            <circle key={src} cx={cx} cy={cy} r={r} fill="none"
-                                                                stroke={color}
-                                                                strokeWidth={stroke}
-                                                                strokeDasharray={`${dashLen} ${circumference - dashLen}`}
-                                                                strokeDashoffset={dashOffset}
-                                                                transform={`rotate(-90 ${cx} ${cy})`}
-                                                                style={{ transition: 'stroke-dasharray 0.5s ease, stroke-dashoffset 0.5s ease' }}
-                                                            />
-                                                        )
-                                                    })}
-                                                </svg>
-                                                <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center' }}>
-                                                    <div style={{ fontSize: '0.625rem', color: 'var(--color-text-tertiary)' }}>Total</div>
-                                                    <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>৳{total.toLocaleString()}</div>
-                                                </div>
-                                            </div>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, maxHeight: '180px', overflowY: 'auto' }}>
-                                                {sorted.map(([src, { amount, color }]) => (
-                                                    <div key={src} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem' }}>
-                                                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, flexShrink: 0 }} />
-                                                        <span style={{ flex: 1, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{src} ({incomeBySubTab.filter(e => getIncomeSourceDisplay(e).label === src).length})</span>
-                                                        <span style={{ fontWeight: 600, color: 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                        )}
-                                    </div>
-                                )
-                            })()}
-                            {(() => {
-                                const sorted = allTimeAccountBalances
-                                const total = sorted.reduce((s, [, v]) => s + Math.max(v.amount, 0), 0)
-                                const r = 70, cx = 90, cy = 90, stroke = 28
-                                const circumference = 2 * Math.PI * r
-                                let offset = 0
-                                return (
-                                    <div className="card" style={{ padding: '20px' }}>
-                                        <div style={{ fontSize: '0.875rem', fontWeight: 600, marginBottom: '16px', color: 'var(--color-text-primary)' }}>Amount Details</div>
-                                        {sorted.length === 0 ? (
-                                            <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-tertiary)' }}>No account balances yet</div>
-                                        ) : (
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '24px' }}>
-                                            <div style={{ position: 'relative', flexShrink: 0 }}>
-                                                <svg width="180" height="180" viewBox="0 0 180 180">
-                                                    {sorted.map(([acc, { amount, color }]) => {
-                                                        const pct = total > 0 ? Math.max(amount, 0) / total : 0
-                                                        const dashLen = pct * circumference
-                                                        const dashOffset = -offset
-                                                        offset += dashLen
-                                                        return (
-                                                            <circle key={acc} cx={cx} cy={cy} r={r} fill="none"
-                                                                stroke={color}
-                                                                strokeWidth={stroke}
-                                                                strokeDasharray={`${dashLen} ${circumference - dashLen}`}
-                                                                strokeDashoffset={dashOffset}
-                                                                transform={`rotate(-90 ${cx} ${cy})`}
-                                                                style={{ transition: 'stroke-dasharray 0.5s ease, stroke-dashoffset 0.5s ease' }}
-                                                            />
-                                                        )
-                                                    })}
-                                                </svg>
-                                                <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center' }}>
-                                                    <div style={{ fontSize: '0.625rem', color: 'var(--color-text-tertiary)' }}>Total</div>
-                                                    <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>৳{total.toLocaleString()}</div>
-                                                </div>
-                                            </div>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, maxHeight: '180px', overflowY: 'auto' }}>
-                                                {sorted.map(([acc, { amount, color }]) => (
-                                                    <div key={acc} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.75rem' }}>
-                                                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: color, flexShrink: 0 }} />
-                                                        <span style={{ flex: 1, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{acc}</span>
-                                                        <span style={{ fontWeight: 600, color: amount < 0 ? '#DC2626' : 'var(--color-text-primary)', whiteSpace: 'nowrap' }}>৳{amount.toLocaleString()}</span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                        )}
-                                    </div>
-                                )
-                            })()}
-                    </motion.div>
-
-                    {/* Order Advance section nav: Advance (the income list) | Cashout | Transaction
-                        — nested one level under the "Order Advance" top tab, placed right under
-                        the Income by Source / Amount Details row above. Cash never shows this. */}
-                    {incomeSubTab !== 'cash' && (
-                        <motion.div variants={item} style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
-                            {([{ key: 'advance', label: 'Advance' }, { key: 'cashout', label: 'Cashout' }, { key: 'transaction', label: 'Transaction' }] as const).map(opt => (
-                                <button key={opt.key} onClick={() => setIncomeSubTab(opt.key)}
-                                    style={{
-                                        position: 'relative', padding: '6px 14px', borderRadius: '8px', border: 'none',
-                                        fontSize: '0.8125rem', fontWeight: 500, cursor: 'pointer', transition: 'color 0.2s',
-                                        background: incomeSubTab === opt.key ? 'rgba(118,118,128,0.1)' : 'transparent',
-                                        color: incomeSubTab === opt.key ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
-                                    }}>
-                                    {opt.label}
-                                </button>
-                            ))}
-                        </motion.div>
-                    )}
-
-                    {/* Income Table */}
-                    {(incomeSubTab === 'cash' || incomeSubTab === 'advance') && (loading ? (
-                        <motion.div variants={item} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                            {[1, 2, 3].map(i => (
-                                <div key={i} className="card" style={{ padding: '16px 20px', display: 'flex', alignItems: 'center', gap: '16px' }}>
-                                    <div className="skeleton" style={{ width: 36, height: 36, borderRadius: '10px', flexShrink: 0 }} />
-                                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                        <div className="skeleton" style={{ width: '55%', height: 14 }} />
-                                        <div className="skeleton" style={{ width: '35%', height: 10 }} />
-                                    </div>
-                                    <div className="skeleton" style={{ width: 70, height: 14 }} />
-                                </div>
-                            ))}
-                        </motion.div>
-                    ) : filteredIncome.length === 0 ? (
-                        <motion.div variants={item} className="card" style={{ textAlign: 'center', padding: '60px 24px' }}>
-                            <svg width="48" height="48" viewBox="0 0 20 20" fill="#10B981" style={{ margin: '0 auto 16px', opacity: 0.5 }}><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-11a1 1 0 10-2 0v2H7a1 1 0 100 2h2v2a1 1 0 102 0v-2h2a1 1 0 100-2h-2V7z" clipRule="evenodd" /></svg>
-                            <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '8px' }}>No income yet</h3>
-                            <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>Click &quot;Add Income&quot; to record one.</p>
-                        </motion.div>
-                    ) : (
-                        <motion.div variants={item} className="card" style={{ overflow: 'hidden', padding: 0 }}>
-                            <div style={{ overflowX: 'auto' }}>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
-                                    <thead>
-                                        <tr style={{ borderBottom: '1px solid var(--color-border-light)' }}>
-                                            <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Date</th>
-                                            <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Description</th>
-                                            <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Source</th>
-                                            <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Amount</th>
-                                            <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {filteredIncome.map((inc, idx) => (
-                                            <tr key={inc.id} style={{ borderBottom: idx < filteredIncome.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
-                                                <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(inc.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
-                                                <td style={{ padding: '10px 16px' }}>{inc.description || '-'}</td>
-                                                <td style={{ padding: '10px 16px' }}>
-                                                    {inc.source ? (() => {
-                                                        const { base, detail, color } = getIncomeSourceDisplay(inc)
-                                                        return (
-                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, color, background: `${color}15` }}>
-                                                                {base}
-                                                                {detail && <span style={{ fontWeight: 500, color: 'var(--color-text-tertiary)' }}> ({detail})</span>}
-                                                            </span>
-                                                        )
-                                                    })() : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
-                                                </td>
-                                                <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: inc.source ? getIncomeSourceDisplay(inc).amountColor : '#10B981', fontFamily: 'monospace' }}>+৳{Number(inc.amount).toLocaleString()}</td>
-                                                <td style={{ padding: '10px 16px', textAlign: 'right' }}>
-                                                    <button className="btn btn-ghost btn-sm" onClick={() => handleIncomeDelete(inc.id)} style={{ padding: '4px', color: '#DC2626' }}>
-                                                        <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
-                                                    </button>
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </motion.div>
-                    ))}
-
-                    {/* Cashout Table */}
-                    {incomeSubTab === 'cashout' && (
-                        filteredCashouts.length === 0 ? (
-                            <motion.div variants={item} className="card" style={{ textAlign: 'center', padding: '60px 24px' }}>
-                                <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '8px' }}>No cashouts yet</h3>
-                                <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>Click &quot;Cashout&quot; to record one.</p>
-                            </motion.div>
-                        ) : (
-                            <motion.div variants={item} className="card" style={{ overflow: 'hidden', padding: 0 }}>
-                                <div style={{ overflowX: 'auto' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
-                                        <thead>
-                                            <tr style={{ borderBottom: '1px solid var(--color-border-light)' }}>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Date</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Account</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Destination</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Category</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>By</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Amount</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Actions</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {filteredCashouts.map((c, idx) => (
-                                                <tr key={c.id} style={{ borderBottom: idx < filteredCashouts.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
-                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(c.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
-                                                    <td style={{ padding: '10px 16px', color: colorForGateway(c.account) }}>{c.account}</td>
-                                                    <td style={{ padding: '10px 16px', color: colorForGateway(c.destination) }}>{c.destination}</td>
-                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-tertiary)' }}>{c.category || '-'}</td>
-                                                    <td style={{ padding: '10px 16px' }}>
-                                                        {c.creator?.name ? (
-                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 500, background: `${userColorMap[c.creator.name] || '#64748B'}1A`, color: userColorMap[c.creator.name] || '#64748B' }}>
-                                                                {c.creator.name}
-                                                            </span>
-                                                        ) : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
-                                                    </td>
-                                                    <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#F59E0B', fontFamily: 'monospace' }}>৳{Number(c.amount).toLocaleString()}</td>
-                                                    <td style={{ padding: '10px 16px', textAlign: 'right' }}>
-                                                        <button className="btn btn-ghost btn-sm" onClick={() => handleCashoutDelete(c.id)} style={{ padding: '4px', color: '#DC2626' }}>
-                                                            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
-                                                        </button>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </motion.div>
-                        )
-                    )}
-
-                    {/* Transaction Table */}
-                    {incomeSubTab === 'transaction' && (
-                        filteredTransactions.length === 0 ? (
-                            <motion.div variants={item} className="card" style={{ textAlign: 'center', padding: '60px 24px' }}>
-                                <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '8px' }}>No transactions yet</h3>
-                                <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>Click &quot;Transaction&quot; to record one.</p>
-                            </motion.div>
-                        ) : (
-                            <motion.div variants={item} className="card" style={{ overflow: 'hidden', padding: 0 }}>
-                                <div style={{ overflowX: 'auto' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
-                                        <thead>
-                                            <tr style={{ borderBottom: '1px solid var(--color-border-light)' }}>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Date</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>From</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>To</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Note</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'left', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>By</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Amount</th>
-                                                <th style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: 'var(--color-text-tertiary)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Actions</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {filteredTransactions.map((t, idx) => (
-                                                <tr key={t.id} style={{ borderBottom: idx < filteredTransactions.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
-                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-secondary)' }}>{new Date(t.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
-                                                    <td style={{ padding: '10px 16px', color: colorForGateway(t.from_account) }}>{t.from_account}</td>
-                                                    <td style={{ padding: '10px 16px', color: colorForGateway(t.to_account) }}>{t.to_account}</td>
-                                                    <td style={{ padding: '10px 16px', color: 'var(--color-text-tertiary)' }}>{t.note || '-'}</td>
-                                                    <td style={{ padding: '10px 16px' }}>
-                                                        {t.creator?.name ? (
-                                                            <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 500, background: `${userColorMap[t.creator.name] || '#64748B'}1A`, color: userColorMap[t.creator.name] || '#64748B' }}>
-                                                                {t.creator.name}
-                                                            </span>
-                                                        ) : <span style={{ color: 'var(--color-text-tertiary)' }}>-</span>}
-                                                    </td>
-                                                    <td style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#6366F1', fontFamily: 'monospace' }}>৳{Number(t.amount).toLocaleString()}</td>
-                                                    <td style={{ padding: '10px 16px', textAlign: 'right' }}>
-                                                        <button className="btn btn-ghost btn-sm" onClick={() => handleTransactionDelete(t.id)} style={{ padding: '4px', color: '#DC2626' }}>
-                                                            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
-                                                        </button>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </motion.div>
-                        )
-                    )}
-
-                </>
-            )}
+            {/* Income tab — Income Hub: Cash, Order Advance and Courier (soon). Transfers and
+                cash-outs live in Accounts & Transfers. */}
+            {activeTab === 'income' && isAdmin && <IncomeHub />}
 
             {/* Add Income Modal — page-level (not nested in either tab's fragment) since it's
                 triggered from the "Add Income" button on both the Overview sub-tab and the
