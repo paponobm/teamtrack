@@ -51,3 +51,23 @@ export function getIncomeSourceDisplay(inc: { source: string | null; note: strin
     const color = INCOME_SOURCE_COLORS[base] || '#6B7280'
     return { label: base, base, detail: null, color, amountColor: color }
 }
+
+/** "bKash - Personal(01601251704)" → "bKash Personal" */
+export const accountName = (raw: string) => (raw.match(/^(.*?)\s*\([^)]*\)\s*$/)?.[1] ?? raw).replace(/\s*-\s*/g, ' ').trim()
+// Account column: one fixed colour per real account, so bKash Personal / Merchant / Boss never
+// share (or swap) a colour. Unknown accounts fall back to the existing source colour.
+export const ACCOUNT_COLORS: [RegExp, string][] = [
+    [/^bKash\s*-\s*Personal/i, '#E2136E'],
+    [/^bKash\s*-\s*Merchant/i, '#F97316'],
+    [/^bKash\s*-\s*Boss/i, '#7C3AED'],
+    [/^Rocket/i, '#2563EB'],
+    [/^Nagad/i, '#DC2626'],
+    [/^Bank/i, '#0F766E'],
+    [/^Cash/i, '#059669'],
+]
+export const accountColor = (acct: string | null, fallback: string) => (acct && ACCOUNT_COLORS.find(([re]) => re.test(acct))?.[1]) || fallback
+/** "bKash - Personal(01601251704)" → "01601…704" (null when there is no number) */
+export const accountNumberShort = (raw: string) => {
+    const n = raw.match(/\(([^)]*)\)\s*$/)?.[1]
+    return n ? (n.length > 8 ? `${n.slice(0, 5)}…${n.slice(-3)}` : n) : null
+}

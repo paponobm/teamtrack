@@ -1,5 +1,5 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
-import { ACCOUNT_CATEGORY, computeAccountBalances, KNOWN_ACCOUNTS } from '@/lib/accountBalances'
+import { computeRealAccountBalances } from '@/lib/accountBalances'
 import { isMissingColumn } from '@/lib/transferFees'
 import { NextResponse } from 'next/server'
 
@@ -58,24 +58,7 @@ export async function GET(request: Request) {
         history = (await db.query(historySql(false), params)).rows
     }
 
-    const [allBalances, { rows: holders }, { rows: added }] = await Promise.all([
-        computeAccountBalances(db),
-        db.query(
-            `SELECT id, name, allocated_fund FROM employees
-             WHERE allocated_fund IS NOT NULL AND btrim(allocated_fund) <> '' AND COALESCE(is_active, true)
-             ORDER BY name`),
-        db.query(`SELECT name FROM finance_funds WHERE category = $1`, [ACCOUNT_CATEGORY]),
-    ])
-    const real = new Set<string>([
-        ...KNOWN_ACCOUNTS,
-        ...holders.map(h => h.allocated_fund as string),
-        ...added.map(a => a.name as string),
-    ])
-    const order = (a: string) => { const i = KNOWN_ACCOUNTS.indexOf(a); return i === -1 ? KNOWN_ACCOUNTS.length : i }
-    const byName = new Map(allBalances.map(b => [b.account, b.amount]))
-    const balances = [...real]
-        .map(account => ({ account, amount: byName.get(account) ?? 0 }))
-        .sort((a, b) => order(a.account) - order(b.account) || a.account.localeCompare(b.account))
+    const { balances, holders } = await computeRealAccountBalances(db)
 
     return NextResponse.json({
         month, isSuperAdmin, feesAvailable, me: auth.employee.id,

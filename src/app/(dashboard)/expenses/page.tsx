@@ -21,6 +21,7 @@ import ProvidentFundManager from '@/components/finance/ProvidentFundManager'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
 import AccountsTransfers from '@/components/finance/AccountsTransfers'
 import IncomeHub from '@/components/finance/IncomeHub'
+import FinanceOverview from '@/components/finance/FinanceOverview'
 
 interface Expense {
     id: string
@@ -540,7 +541,7 @@ export default function ExpensesPage() {
 
     // The page identity flexes with whichever master tab is active.
     const HUB_META: Record<MasterTab, { title: string; subtitle: string }> = {
-        overview: { title: 'Overview', subtitle: 'A single snapshot of money in, money out, and what is left.' },
+        overview: { title: 'Finance', subtitle: 'Every taka in, every taka out — and where it is sitting right now.' },
         income: { title: 'Income Hub', subtitle: 'Three sources only: Cash, Order Advance and Courier. Transfers and cash-outs live in Accounts.' },
         expenses: { title: 'Expense Hub', subtitle: 'Track, approve, and manage every company expense.' },
         managerFunds: { title: 'Manager Funds', subtitle: 'Money you hand to the Manager or AGM, what they spent from it, and what is left in their hand.' },
@@ -549,8 +550,8 @@ export default function ExpensesPage() {
     }
     // Primary nav, in display order. `soon` tabs render a "Coming soon" placeholder for now —
     // they'll be built out step by step.
-    const MASTER_TABS: { id: MasterTab; label: string; soon?: boolean; adminOnly?: boolean }[] = [
-        { id: 'overview', label: 'Overview', soon: true },
+    const MASTER_TABS: { id: MasterTab; label: string; soon?: boolean; adminOnly?: boolean; superOnly?: boolean }[] = [
+        { id: 'overview', label: 'Overview', superOnly: true },
         { id: 'income', label: 'Income', adminOnly: true },
         { id: 'expenses', label: 'Expenses' },
         { id: 'managerFunds', label: 'Manager Funds', adminOnly: true },
@@ -587,7 +588,7 @@ export default function ExpensesPage() {
                 borderRadius: '14px', marginBottom: '20px', background: 'var(--color-bg-primary, #fff)',
                 border: '1px solid var(--color-border-light)', boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
             }}>
-                {MASTER_TABS.filter(tab => !tab.adminOnly || isAdmin).map(tab => {
+                {MASTER_TABS.filter(tab => (!tab.adminOnly || isAdmin) && (!tab.superOnly || isSuperAdmin)).map(tab => {
                     const isActive = masterTab === tab.id
                     return (
                         <button
@@ -700,6 +701,22 @@ export default function ExpensesPage() {
                             </button>
                         </>
                     )}
+                    {masterTab === 'overview' && isSuperAdmin && (
+                        <>
+                            <button className="btn btn-sm" style={{ background: '#047857', color: '#fff', border: 'none' }} onClick={() => setActiveTab('income')}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                                Add Income
+                            </button>
+                            <button className="btn btn-sm" style={{ background: '#C2410C', color: '#fff', border: 'none' }} onClick={openHubAddModal}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                                Add Expense
+                            </button>
+                            <button className="btn btn-sm" style={{ background: '#6D28D9', color: '#fff', border: 'none' }} onClick={() => setActiveTab('accounts')}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M12.293 2.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L13.586 7H3a1 1 0 010-2h10.586l-1.293-1.293a1 1 0 010-1.414zM7.707 10.293a1 1 0 010 1.414L6.414 13H17a1 1 0 110 2H6.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
+                                Transfer / Cash Out
+                            </button>
+                        </>
+                    )}
                     {masterTab === 'accounts' && isAdmin && (
                         <button className="btn btn-sm btn-secondary" style={{ color: '#0F766E', borderColor: '#0F766E' }} onClick={() => setShowAddAccount(true)}>
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
@@ -774,6 +791,7 @@ export default function ExpensesPage() {
             )}
 
             {activeTab === 'expenseHub' && isSuperAdmin && <ExpenseHub refreshKey={managerFundsKey} />}
+            {activeTab === 'overview' && isSuperAdmin && <FinanceOverview refreshKey={managerFundsKey} onManageAccounts={() => setActiveTab('accounts')} />}
             {activeTab === 'transactions' && <TransactionsList />}
             {activeTab === 'categories' && <CategoriesManager canEdit={isSuperAdmin} />}
             {activeTab === 'budgets' && <BudgetsManager />}

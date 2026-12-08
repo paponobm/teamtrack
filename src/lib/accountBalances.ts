@@ -54,3 +54,33 @@ export async function computeAccountBalances(db: Pool): Promise<{ account: strin
 
     return Object.entries(breakdown).sort((a, b) => b[1] - a[1]).map(([account, amount]) => ({ account, amount }))
 }
+
+/**
+ * Balances of the REAL accounts only — the Payment Gateway list (Work Log), people's cash boxes
+ * (employees.allocated_fund) and accounts added with "+ Add account" — in Payment Gateway order.
+ * (Moved unchanged from /api/finance/accounts so the Finance Overview shows the same numbers.)
+ */
+export async function computeRealAccountBalances(db: Pool): Promise<{
+    balances: { account: string; amount: number }[]
+    holders: { id: string; name: string; allocated_fund: string }[]
+}> {
+    const [allBalances, { rows: holders }, { rows: added }] = await Promise.all([
+        computeAccountBalances(db),
+        db.query(
+            `SELECT id, name, allocated_fund FROM employees
+             WHERE allocated_fund IS NOT NULL AND btrim(allocated_fund) <> '' AND COALESCE(is_active, true)
+             ORDER BY name`),
+        db.query(`SELECT name FROM finance_funds WHERE category = $1`, [ACCOUNT_CATEGORY]),
+    ])
+    const real = new Set<string>([
+        ...KNOWN_ACCOUNTS,
+        ...holders.map(h => h.allocated_fund as string),
+        ...added.map(a => a.name as string),
+    ])
+    const order = (a: string) => { const i = KNOWN_ACCOUNTS.indexOf(a); return i === -1 ? KNOWN_ACCOUNTS.length : i }
+    const byName = new Map(allBalances.map(b => [b.account, b.amount]))
+    const balances = [...real]
+        .map(account => ({ account, amount: byName.get(account) ?? 0 }))
+        .sort((a, b) => order(a.account) - order(b.account) || a.account.localeCompare(b.account))
+    return { balances, holders }
+}

@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
-import { getIncomeSourceDisplay } from '@/lib/incomeDisplay'
+import { accountColor, accountName, getIncomeSourceDisplay } from '@/lib/incomeDisplay'
 
 // Finance → Income. Three sources:
 //   Cash          — recorded here (POST /api/income). Its `source` is the account that received
@@ -35,20 +35,6 @@ const shift = (m: string, by: number) => { const [y, mo] = m.split('-').map(Numb
 const label = (m: string, style: 'long' | 'short' = 'short') => new Date(`${m}-01T00:00:00`).toLocaleDateString('en-US', { month: style, year: 'numeric' })
 const dayLabel = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` }
-/** "bKash - Personal(01601251704)" → "bKash Personal" */
-const accountName = (raw: string) => (raw.match(/^(.*?)\s*\([^)]*\)\s*$/)?.[1] ?? raw).replace(/\s*-\s*/g, ' ').trim()
-// Account column: one fixed colour per real account, so bKash Personal / Merchant / Boss never
-// share (or swap) a colour. Unknown accounts fall back to the existing source colour.
-const ACCOUNT_COLORS: [RegExp, string][] = [
-    [/^bKash\s*-\s*Personal/i, '#E2136E'],
-    [/^bKash\s*-\s*Merchant/i, '#F97316'],
-    [/^bKash\s*-\s*Boss/i, '#7C3AED'],
-    [/^Rocket/i, '#2563EB'],
-    [/^Nagad/i, '#DC2626'],
-    [/^Bank/i, '#0F766E'],
-    [/^Cash/i, '#059669'],
-]
-const accountColor = (acct: string | null, fallback: string) => (acct && ACCOUNT_COLORS.find(([re]) => re.test(acct))?.[1]) || fallback
 
 const isAdvance = (e: Entry) => e.source === 'Order Advance'
 /** Which account received it: the gateway for an Order Advance, otherwise the entry's source. */
