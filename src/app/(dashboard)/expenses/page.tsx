@@ -12,9 +12,14 @@ import TransactionsList from '@/components/finance/TransactionsList'
 import CategoriesManager from '@/components/finance/CategoriesManager'
 import BudgetsManager from '@/components/finance/BudgetsManager'
 import ReportsView from '@/components/finance/ReportsView'
+import ManagerFunds from '@/components/finance/ManagerFunds'
+import ExpenseHub from '@/components/finance/ExpenseHub'
+import Link from 'next/link'
 import FundsManager from '@/components/finance/FundsManager'
 import AdvanceManager from '@/components/finance/AdvanceManager'
 import ProvidentFundManager from '@/components/finance/ProvidentFundManager'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import AccountsTransfers from '@/components/finance/AccountsTransfers'
 
 interface Expense {
     id: string
@@ -228,8 +233,15 @@ export default function ExpensesPage() {
     // providentFund) are kept — their components, routes, APIs, and data are all still fully
     // intact and reachable by this same state — they're just not currently wired to a visible
     // tab button, pending a later decision on where they belong in the new structure.
-    const [activeTab, setActiveTab] = useState<'expenses' | 'income' | 'transactions' | 'categories' | 'budgets' | 'reports' | 'funds' | 'advance' | 'providentFund'>('expenses')
+    const [activeTab, setActiveTab] = useState<'expenses' | 'income' | 'transactions' | 'categories' | 'budgets' | 'reports' | 'funds' | 'advance' | 'providentFund' | 'overview' | 'managerFunds' | 'accounts' | 'expenseHub'>('expenseHub')
     const [funds, setFunds] = useState<{ id: string; name: string }[]>([])
+    const [showGiveFund, setShowGiveFund] = useState(false)
+    const [managerFundsKey, setManagerFundsKey] = useState(0)
+    const [isFundHolder, setIsFundHolder] = useState(false)
+    // Extra categories added in Settings → Expense Categories, for the Add Expense form.
+    const [addFromHub, setAddFromHub] = useState(false)
+    const [showAddAccount, setShowAddAccount] = useState(false)
+    const [settingsCategories, setSettingsCategories] = useState<string[]>([])
     const [incomeSearchQuery, setIncomeSearchQuery] = useState('')
     // Income Hub's own split: 'Order Advance' is auto-mirrored from verified Work Log advances
     // (read-only here, no Add Income button), 'Cash' is everything manually recorded, 'Cashout'
@@ -363,13 +375,27 @@ export default function ExpensesPage() {
         fetchFunds()
     }, [])
 
+    // Categories added in Settings → Expense Categories also appear in the Add Expense form
+    // (hidden ones don't). Admin-only endpoint — anyone else simply keeps the built-in list.
+    useEffect(() => {
+        fetch('/api/finance/expense-groups')
+            .then(r => (r.ok ? r.json() : null))
+            .then((d: { categories?: { name: string; is_active: boolean }[] } | null) => {
+                if (d?.categories) setSettingsCategories(d.categories.filter(c => c.is_active).map(c => c.name))
+            })
+            .catch(() => { /* keep built-in list */ })
+    }, [])
+
     useEffect(() => {
         setIsAdmin(perms.is_admin || perms.is_super)
         setIsSuperAdmin(perms.is_super)
     }, [perms])
 
 
-    const openAddModal = () => { setEditingExpense(null); setForm(emptyForm); setShowExtraFields(false); setShowModal(true) }
+    const openAddModal = () => { setEditingExpense(null); setForm(emptyForm); setShowExtraFields(false); setAddFromHub(false); setShowModal(true) }
+    // Super Admin adding from the Expense Hub: they are the approver, so it's approved on save
+    // (the hub only lists approved expenses). Every other Add Expense stays pending as before.
+    const openHubAddModal = () => { openAddModal(); setAddFromHub(true) }
     const openEditModal = (e: Expense) => {
         setEditingExpense(e)
         setForm({
@@ -396,10 +422,18 @@ export default function ExpensesPage() {
         setSaving(true)
         try {
             const method = editingExpense ? 'PUT' : 'POST'
-            const body = editingExpense ? { id: editingExpense.id, ...form, amount: Number(form.amount) } : { ...form, amount: Number(form.amount) }
+            const body = editingExpense
+                ? { id: editingExpense.id, ...form, amount: Number(form.amount) }
+                : { ...form, amount: Number(form.amount), ...(addFromHub && isSuperAdmin ? { auto_approve: true } : {}) }
             const res = await fetch('/api/expenses', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
             if (res.ok) {
+                if (!editingExpense) {
+                    const saved = await res.clone().json().catch(() => null)
+                    if (saved?.auto_approve_skipped) toast.error(saved.auto_approve_skipped)
+                    else if (saved?.payment_status === 'paid') toast.success('Expense added and approved')
+                }
                 await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
+                setManagerFundsKey(k => k + 1)
                 setShowModal(false)
             } else {
                 const e = await res.json().catch(() => ({}))
@@ -451,6 +485,7 @@ export default function ExpensesPage() {
         const res = await fetch(`/api/expenses?id=${id}`, { method: 'DELETE' })
         if (!res.ok) { const e = await res.json().catch(() => ({})); toast.error(e.error || 'Failed to delete expense'); return }
         toast.success('Expense deleted')
+        setManagerFundsKey(k => k + 1)
         await Promise.all([fetchExpenses(), fetchAllTimeBalances()])
     }
 
@@ -662,35 +697,42 @@ export default function ExpensesPage() {
     // separate state — every previous single-level tab id except 'income'/'reports' (i.e.
     // expenses/transactions/categories/budgets/funds/advance/providentFund) is a sub-tab that
     // lives under the Expenses master tab, restored below as its own nested nav bar.
-    const masterTab: 'expenses' | 'income' | 'reports' = activeTab === 'income' ? 'income' : activeTab === 'reports' ? 'reports' : 'expenses'
+    type MasterTab = 'overview' | 'income' | 'expenses' | 'managerFunds' | 'accounts' | 'reports'
+    const masterTab: MasterTab =
+        activeTab === 'income' || activeTab === 'reports' || activeTab === 'overview' || activeTab === 'managerFunds' || activeTab === 'accounts'
+            ? activeTab
+            : 'expenses'
 
-    // The page identity flexes with whichever master tab is active — "Finance Hub" as a whole
-    // concept splits into its three constituent hubs rather than staying one fixed banner.
-    const HUB_META = {
-        expenses: { title: 'Expense Hub', subtitle: 'Track, approve, and manage every company expense.' },
+    // The page identity flexes with whichever master tab is active.
+    const HUB_META: Record<MasterTab, { title: string; subtitle: string }> = {
+        overview: { title: 'Overview', subtitle: 'A single snapshot of money in, money out, and what is left.' },
         income: { title: 'Income Hub', subtitle: 'Record and track all incoming revenue.' },
+        expenses: { title: 'Expense Hub', subtitle: 'Track, approve, and manage every company expense.' },
+        managerFunds: { title: 'Manager Funds', subtitle: 'Money you hand to the Manager or AGM, what they spent from it, and what is left in their hand.' },
+        accounts: { title: 'Accounts & Transfers', subtitle: 'Moving money between your own wallets is not income or expense — only the fee is an expense.' },
         reports: { title: 'Report Hub', subtitle: 'Financial reports and analytics across your business.' },
-    } as const
-    const MASTER_TABS = [
-        {
-            id: 'expenses' as const, label: 'Expenses', gradient: 'linear-gradient(135deg, #2563EB, #1D4ED8)', shadow: 'rgba(37,99,235,0.35)',
-            icon: (<svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor"><path d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4z" /><path fillRule="evenodd" d="M18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h1a1 1 0 110 2H5a1 1 0 01-1-1zm5-1a1 1 0 100 2h1a1 1 0 100-2H9z" clipRule="evenodd" /></svg>),
-        },
-        {
-            id: 'income' as const, label: 'Income', gradient: 'linear-gradient(135deg, #10B981, #059669)', shadow: 'rgba(16,185,129,0.35)',
-            icon: (<svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M12 7a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0V8.414l-4.293 4.293a1 1 0 01-1.414 0L8 10.414l-4.293 4.293a1 1 0 01-1.414-1.414l5-5a1 1 0 011.414 0L11 10.586 14.586 7H12z" clipRule="evenodd" /></svg>),
-        },
-        {
-            id: 'reports' as const, label: 'Reports', gradient: 'linear-gradient(135deg, #8B5CF6, #7C3AED)', shadow: 'rgba(139,92,246,0.35)',
-            icon: (<svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1H3a1 1 0 01-1-1v-6zM8 7a1 1 0 011-1h2a1 1 0 011 1v10a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 3a1 1 0 011-1h2a1 1 0 011 1v14a1 1 0 01-1 1h-2a1 1 0 01-1-1V3z" /></svg>),
-        },
+    }
+    // Primary nav, in display order. `soon` tabs render a "Coming soon" placeholder for now —
+    // they'll be built out step by step.
+    const MASTER_TABS: { id: MasterTab; label: string; soon?: boolean; adminOnly?: boolean }[] = [
+        { id: 'overview', label: 'Overview', soon: true },
+        { id: 'income', label: 'Income', adminOnly: true },
+        { id: 'expenses', label: 'Expenses' },
+        { id: 'managerFunds', label: 'Manager Funds', adminOnly: true },
+        { id: 'accounts', label: 'Accounts & Transfers', adminOnly: true },
+        { id: 'reports', label: 'Reports' },
     ]
+    const isComingSoon = MASTER_TABS.some(t => t.id === masterTab && t.soon)
+    // The hub is Super-Admin-only; everyone else lands on the previous Expenses overview.
+    const subTab = activeTab === 'expenseHub' && !isSuperAdmin ? 'expenses' : activeTab
+    // "MORE" finance tools from the redesign — placeholders until each one is built.
+    const MORE_TOOLS = ['Categories', 'Stock & Order Profit', 'Ads & ROAS', 'Returns', 'Payables & Receivables', 'Statement Match', 'Month Close', 'Rules & Automation']
 
     // Finance exposes company expense/income data, so — like Payroll Management — a plain Admin
     // needs an explicit grant from a Super Admin (via Members → Edit Member → Access) to get in;
     // only Owner/Super Admin have it automatically. `isAdmin` above stays the broad org-role flag
     // used for the admin-only tabs/actions further down; this is just the entry gate.
-    if (permsLoading) return null
+    if (permsLoading) return <LoadingSpinner label="Loading finance…" />
 
     const hasFinanceAccess = perms.is_super || !!(perms.permissions?.['finance'] && perms.permissions['finance'] !== 'no_access')
     if (!hasFinanceAccess) {
@@ -704,45 +746,89 @@ export default function ExpensesPage() {
 
     return (
         <motion.div variants={container} animate="show">
-            {/* Master Tab Navigation — Finance Hub's primary nav: Expenses | Income | Reports,
-                pinned at the very top so it's the first thing seen, above the (dynamic) page
-                header itself. */}
+            {/* Master Tab Navigation — Finance's primary nav, pinned above the page header. */}
             <motion.div variants={item} style={{
-                display: 'flex', gap: '6px', padding: '6px', width: 'fit-content', borderRadius: '16px',
-                marginBottom: '20px', background: 'linear-gradient(135deg, rgba(37,99,235,0.06), rgba(16,185,129,0.06), rgba(139,92,246,0.06))',
-                border: '1px solid var(--color-border-light)',
+                display: 'flex', flexWrap: 'wrap', gap: '4px', padding: '6px', width: 'fit-content', maxWidth: '100%',
+                borderRadius: '14px', marginBottom: '20px', background: 'var(--color-bg-primary, #fff)',
+                border: '1px solid var(--color-border-light)', boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
             }}>
-                {MASTER_TABS.filter(tab => tab.id !== 'income' || isAdmin).map(tab => {
+                {MASTER_TABS.filter(tab => !tab.adminOnly || isAdmin).map(tab => {
                     const isActive = masterTab === tab.id
                     return (
                         <button
                             key={tab.id}
-                            onClick={() => setActiveTab(tab.id)}
+                            onClick={() => setActiveTab(tab.id === 'expenses' && isSuperAdmin ? 'expenseHub' : tab.id)}
+                            title={tab.soon ? 'Coming soon' : undefined}
                             style={{
-                                position: 'relative', display: 'flex', alignItems: 'center', gap: '8px',
-                                padding: '10px 22px', borderRadius: '12px', border: 'none', cursor: 'pointer',
-                                fontSize: '0.9375rem', fontWeight: 600, zIndex: 1, transition: 'color 0.25s',
-                                color: isActive ? '#fff' : 'var(--color-text-tertiary)',
+                                position: 'relative', display: 'flex', alignItems: 'center', gap: '6px',
+                                padding: '9px 18px', borderRadius: '10px', border: 'none', cursor: 'pointer',
+                                background: 'transparent', fontSize: '0.9375rem', fontWeight: 600, zIndex: 1,
+                                transition: 'color 0.2s', whiteSpace: 'nowrap',
+                                color: isActive ? '#fff' : 'var(--color-text-secondary)',
                             }}
                         >
                             {isActive && (
                                 <motion.div layoutId="activeFinanceMasterTab" transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                                    style={{ position: 'absolute', inset: 0, borderRadius: '12px', background: tab.gradient, boxShadow: `0 6px 16px -2px ${tab.shadow}`, zIndex: -1 }} />
+                                    style={{ position: 'absolute', inset: 0, borderRadius: '10px', background: '#0F766E', boxShadow: '0 4px 12px -2px rgba(15,118,110,0.35)', zIndex: -1 }} />
                             )}
-                            {tab.icon}
                             {tab.label}
+                            {tab.soon && (
+                                <span style={{
+                                    fontSize: '0.625rem', fontWeight: 700, letterSpacing: '0.03em', textTransform: 'uppercase',
+                                    padding: '2px 6px', borderRadius: '999px',
+                                    background: isActive ? 'rgba(255,255,255,0.2)' : 'rgba(15,118,110,0.1)',
+                                    color: isActive ? '#fff' : '#0F766E',
+                                }}>Soon</span>
+                            )}
                         </button>
                     )
                 })}
             </motion.div>
 
+            <motion.div variants={item} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', margin: '-8px 0 18px' }}>
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em', color: 'var(--color-text-tertiary)', marginRight: '4px' }}>MORE</span>
+                {MORE_TOOLS.map(t => (
+                    <span key={t} title="Coming soon" aria-disabled="true"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', borderRadius: '999px', fontSize: '0.8125rem', fontWeight: 600,
+                            border: '1px solid var(--color-border-light)', background: 'var(--color-bg-primary, #fff)', color: 'var(--color-text-tertiary)', cursor: 'default' }}>
+                        {t}
+                        <span style={{ fontSize: '0.5625rem', fontWeight: 700, letterSpacing: '0.03em', textTransform: 'uppercase', padding: '1px 5px', borderRadius: '999px', background: 'rgba(15,118,110,0.1)', color: '#0F766E' }}>Soon</span>
+                    </span>
+                ))}
+            </motion.div>
+
             <motion.div className="page-header" variants={item}>
                 <div>
                     <h1 className="page-title">{HUB_META[masterTab].title}</h1>
-                    <p className="page-subtitle">{HUB_META[masterTab].subtitle}</p>
+                    <p className="page-subtitle">{activeTab === 'expenseHub' && isSuperAdmin
+                        ? 'Every approved taka that left the business — by group, by category, against budget and last month.'
+                        : HUB_META[masterTab].subtitle}</p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
-                    {masterTab === 'expenses' && (
+                    {activeTab === 'expenseHub' && isSuperAdmin && (
+                        <>
+                            <button
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                    const now = new Date()
+                                    const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+                                    const link = document.createElement('a')
+                                    link.href = `/api/export?type=expenses&month=${month}`
+                                    link.download = `expenses-${month}.csv`
+                                    link.click()
+                                }}
+                                title="Export this month's expenses"
+                            >
+                                Export
+                            </button>
+                            <Link href="/settings/expense-categories" className="btn btn-secondary btn-sm">Edit budgets</Link>
+                            <button className="btn btn-sm" style={{ background: '#0F766E', color: '#fff', border: 'none' }} onClick={openHubAddModal}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                                Add Expense
+                            </button>
+                        </>
+                    )}
+                    {masterTab === 'expenses' && !(activeTab === 'expenseHub' && isSuperAdmin) && (
                         <>
                             <button
                                 className="btn btn-secondary btn-sm"
@@ -779,6 +865,26 @@ export default function ExpensesPage() {
                             </button>
                         </>
                     )}
+                    {masterTab === 'accounts' && isAdmin && (
+                        <button className="btn btn-sm btn-secondary" style={{ color: '#0F766E', borderColor: '#0F766E' }} onClick={() => setShowAddAccount(true)}>
+                            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                            Add account
+                        </button>
+                    )}
+                    {/* Add Expense — the same form as the Expenses tab, for every admin here */}
+                    {masterTab === 'managerFunds' && isAdmin && (
+                        <button className="btn btn-sm btn-secondary" style={{ color: '#0F766E', borderColor: '#0F766E' }} onClick={openAddModal}>
+                            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                            Add Expense
+                        </button>
+                    )}
+                    {/* Give fund: Super Admin, and any member who has been given a fund */}
+                    {masterTab === 'managerFunds' && isAdmin && (isSuperAdmin || isFundHolder) && (
+                        <button className="btn btn-sm" style={{ background: '#0F766E', color: '#fff', border: 'none' }} onClick={() => setShowGiveFund(true)}>
+                            <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
+                            Give fund
+                        </button>
+                    )}
                     {masterTab === 'income' && isAdmin && incomeSubTab === 'cash' && (
                         <button className="btn btn-sm" style={{ background: '#10B981', color: '#fff', border: 'none' }} onClick={() => { setIncomeForm(emptyIncomeForm); setShowIncomeModal(true) }}>
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
@@ -809,7 +915,10 @@ export default function ExpensesPage() {
             {masterTab === 'expenses' && (
                 <motion.div variants={item} style={{ display: 'flex', gap: '24px', borderBottom: '1px solid var(--color-border-light)', marginBottom: '24px', paddingTop: '12px', paddingBottom: '0' }}>
                     {[
-                        { id: 'expenses' as const, label: 'Overview' },
+                        // Super Admin: the new read-only hub is "Overview"; the previous overview
+                        // (add / edit / approve list) stays right next to it as "Entries".
+                        ...(isSuperAdmin ? [{ id: 'expenseHub' as const, label: 'Overview' }] : []),
+                        { id: 'expenses' as const, label: isSuperAdmin ? 'Entries' : 'Overview' },
                         ...(isAdmin ? [{ id: 'advance' as const, label: 'Salary , Advance & EMI' }] : []),
                         { id: 'budgets' as const, label: 'Budgets' },
                         { id: 'funds' as const, label: 'Funds' },
@@ -821,13 +930,13 @@ export default function ExpensesPage() {
                             onClick={() => setActiveTab(tab.id)}
                             style={{
                                 background: 'none', border: 'none', padding: '0 0 10px 0',
-                                fontSize: '0.9375rem', fontWeight: activeTab === tab.id ? 600 : 500,
-                                color: activeTab === tab.id ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
+                                fontSize: '0.9375rem', fontWeight: subTab === tab.id ? 600 : 500,
+                                color: subTab === tab.id ? 'var(--color-text-primary)' : 'var(--color-text-tertiary)',
                                 cursor: 'pointer', position: 'relative'
                             }}
                         >
                             {tab.label}
-                            {activeTab === tab.id && (
+                            {subTab === tab.id && (
                                 <motion.div layoutId="activeExpenseSubTab" style={{ position: 'absolute', bottom: '-1px', left: 0, right: 0, height: '2px', background: '#0070f3', borderRadius: '2px' }} />
                             )}
                         </button>
@@ -835,14 +944,39 @@ export default function ExpensesPage() {
                 </motion.div>
             )}
 
+            {activeTab === 'expenseHub' && isSuperAdmin && <ExpenseHub refreshKey={managerFundsKey} />}
             {activeTab === 'transactions' && <TransactionsList />}
-            {activeTab === 'categories' && <CategoriesManager />}
+            {activeTab === 'categories' && <CategoriesManager canEdit={isSuperAdmin} />}
             {activeTab === 'budgets' && <BudgetsManager />}
             {activeTab === 'advance' && isAdmin && <AdvanceManager />}
             {activeTab === 'providentFund' && isAdmin && <ProvidentFundManager />}
             {activeTab === 'reports' && <ReportsView />}
+            {activeTab === 'managerFunds' && isAdmin && <ManagerFunds giveFundOpen={showGiveFund} onGiveFundClose={() => setShowGiveFund(false)} refreshKey={managerFundsKey}
+                onEditExpense={x => openEditModal({
+                    id: x.id, date: x.day || '', category: x.category, description: x.description, amount: x.amount,
+                    payment_method: x.payment_method, fund_id: x.fund_id, invoice_id: x.invoice_id, note: x.note,
+                    business_name: x.business_name, payment_status: 'pending', receiving_status: null,
+                    submitter: null, approver: null, created_at: '',
+                } as Expense)}
+                onDeleteExpense={handleDelete}
+                onFundHolderChange={setIsFundHolder} />}
+            {activeTab === 'accounts' && isAdmin && (
+                <AccountsTransfers addAccountOpen={showAddAccount} onAddAccountClose={() => setShowAddAccount(false)}
+                    onChanged={() => { setManagerFundsKey(k => k + 1); fetchAllTimeBalances() }} />
+            )}
+            {isComingSoon && (
+                <motion.div variants={item} style={{
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px',
+                    padding: '64px 24px', borderRadius: '16px', textAlign: 'center',
+                    border: '1px dashed var(--color-border-light)', background: 'var(--color-bg-primary, #fff)',
+                }}>
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: '#0F766E', background: 'rgba(15,118,110,0.1)', padding: '4px 10px', borderRadius: '999px' }}>Coming soon</div>
+                    <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>{HUB_META[masterTab].title} is on the way</div>
+                    <div style={{ fontSize: '0.875rem', color: 'var(--color-text-tertiary)', maxWidth: '420px' }}>{HUB_META[masterTab].subtitle}</div>
+                </motion.div>
+            )}
 
-            {activeTab === 'expenses' && (
+            {subTab === 'expenses' && (
                 <>
             {/* Stats */}
             <motion.div variants={item} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '24px' }}>
@@ -1289,7 +1423,11 @@ export default function ExpensesPage() {
                 </motion.div>
             )}
 
-            {/* Add/Edit Modal */}
+            </>
+            )}
+
+            {/* Add/Edit Expense modal — rendered outside the Expenses tab so Manager Funds can
+                open the very same form (an admin adding their own fund expense). */}
             <AnimatePresence>
                 {showModal && (
                     <motion.div className="modal-overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setShowModal(false)}>
@@ -1350,7 +1488,7 @@ export default function ExpensesPage() {
                                             if (REQUIRE_PROOF_CATEGORIES.includes(category)) setShowExtraFields(true)
                                         }} style={{ padding: '10px 14px', borderRadius: '10px' }}>
                                             <option value="">Select category...</option>
-                                            {categories.map(c => (
+                                            {[...categories, ...settingsCategories.filter(c => !categories.includes(c))].map(c => (
                                                 <option key={c} value={c} style={REQUIRE_PROOF_CATEGORIES.includes(c) ? { backgroundColor: '#FEE2E2', color: '#DC2626' } : undefined}>{c}</option>
                                             ))}
                                         </select>
@@ -1453,9 +1591,6 @@ export default function ExpensesPage() {
                     </motion.div>
                 )}
             </AnimatePresence>
-
-            </>
-            )}
 
             {/* Income tab — mirrors the Expenses tab's structure (cards → date filter →
                 search → table), per its own clean foundation: no expense-specific logic

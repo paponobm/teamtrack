@@ -1,6 +1,7 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { ADVANCE_EXPENSE_CATEGORY } from '@/lib/advances'
 import { EMI_EXPENSE_CATEGORY, getEmiPaidSummaries } from '@/lib/emis'
+import { approvePendingExpenses, stampApprovedAt } from '@/lib/expenseApproval'
 import { NextResponse } from 'next/server'
 
 // Categories that need proof of payment (a fund/method and an invoice/transaction id) before
@@ -140,6 +141,14 @@ export async function POST(request: Request) {
         ]
     )
 
+    // Super Admin adding from the Expense Hub asks to approve it right away — run through the
+    // same approval rules as everywhere else (fund-overdraw guard included).
+    if (body.auto_approve && auth.employee.roleLevel <= 2 && data) {
+        const { approvedIds, skipped } = await approvePendingExpenses(auth.db, [data.id], auth.employee.id)
+        if (approvedIds.length) return NextResponse.json({ ...data, payment_status: 'paid', approved_by: auth.employee.id }, { status: 201 })
+        if (skipped.length) return NextResponse.json({ ...data, auto_approve_skipped: 'Saved as pending — it exceeds the available fund. Approve it after giving more fund.' }, { status: 201 })
+    }
+
     return NextResponse.json(data, { status: 201 })
 }
 
@@ -205,6 +214,7 @@ export async function PUT(request: Request) {
     )
 
     if (!data) return NextResponse.json({ error: 'Expense not found' }, { status: 404 })
+    if (safeUpdate.payment_status === 'paid' || safeUpdate.payment_status === 'rejected') await stampApprovedAt(db, [id])
     return NextResponse.json(data)
 }
 

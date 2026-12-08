@@ -8,6 +8,7 @@ import {
     IconUsers, IconPlus, IconX, IconBanknote, IconCheckCircle, IconClock, IconTrendingUp,
     IconSearch, IconEdit, IconTrash, IconChevronLeft, IconChevronRight,
 } from '@/components/icons/Icons'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 interface ProvidentFund {
     id: string
@@ -348,7 +349,7 @@ export default function ProvidentFundManager() {
                             <tr><td colSpan={9} style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', padding: '24px' }}>No one needs a Security Insurance installment in {formatMonthLabel(selectedMonth)}.</td></tr>
                         )}
                         {loading && (
-                            <tr><td colSpan={9} style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', padding: '24px' }}>Loading...</td></tr>
+                            <tr><td colSpan={9}><LoadingSpinner padding="32px 0" /></td></tr>
                         )}
                     </tbody>
                 </table>

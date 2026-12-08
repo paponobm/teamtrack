@@ -1,5 +1,5 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
-import { syncLinkedExpense, deleteLinkedExpense } from '@/lib/advances'
+import { syncLinkedExpense, deleteLinkedExpense, resolveAdvancePaidFrom } from '@/lib/advances'
 import { NextResponse } from 'next/server'
 
 // PUT /api/advances/:id — edit an advance record, including which employee it belongs to
@@ -44,17 +44,28 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
         update.payment_status = body.payment_status
     }
 
+    // "Paid from" change (Super Admin only) — moves the linked expense to another fund / payroll.
+    const changePaidFrom = auth.employee.roleLevel <= 2 && body.paid_from !== undefined
+    let paidFromSubmitter: string | null = null
+    if (changePaidFrom) {
+        const r = await resolveAdvancePaidFrom(db, auth.employee.id, body.paid_from || '')
+        if ('error' in r) return NextResponse.json({ error: r.error }, { status: 400 })
+        paidFromSubmitter = r.submittedBy
+    }
+
     const keys = Object.keys(update)
-    if (keys.length === 0) {
+    if (keys.length === 0 && !changePaidFrom) {
         return NextResponse.json({ error: 'No editable fields provided' }, { status: 400 })
     }
 
     const setClauses = keys.map((k, i) => `"${k}" = $${i + 2}`)
-    const { rows: [data] } = await db.query(
-        `UPDATE advances SET ${setClauses.join(', ')} WHERE id = $1
-         RETURNING id, employee_id, amount, advance_date, note, payment_status, expense_id`,
-        [id, ...keys.map(k => update[k])]
-    )
+    const { rows: [data] } = keys.length > 0
+        ? await db.query(
+            `UPDATE advances SET ${setClauses.join(', ')} WHERE id = $1
+             RETURNING id, employee_id, amount, advance_date, note, payment_status, expense_id`,
+            [id, ...keys.map(k => update[k])]
+        )
+        : await db.query(`SELECT id, employee_id, amount, advance_date, note, payment_status, expense_id FROM advances WHERE id = $1`, [id])
 
     if (!data) return NextResponse.json({ error: 'Advance record not found' }, { status: 404 })
 
@@ -65,6 +76,9 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
             date: data.advance_date,
             note: data.note,
         })
+        if (changePaidFrom) {
+            await db.query(`UPDATE expenses SET submitted_by = $1 WHERE id = $2`, [paidFromSubmitter, data.expense_id])
+        }
     }
 
     return NextResponse.json({ success: true })

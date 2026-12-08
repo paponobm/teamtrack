@@ -8,6 +8,7 @@ import {
     IconWallet, IconUsers, IconPlus, IconX, IconBanknote, IconCheckCircle, IconClock,
     IconSearch, IconEdit, IconTrash, IconChevronLeft, IconChevronRight, IconCalendar, IconPrinter, IconTrendingUp,
 } from '@/components/icons/Icons'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 interface Advance {
     id: string
@@ -19,6 +20,8 @@ interface Advance {
     created_at: string
     employee: { id: string; name: string; employee_id: string | null; avatar_url: string | null } | null
     created_by_employee: { id: string; name: string } | null
+    /** Whose money the linked expense is recorded under (a fund holder → their Manager Fund). */
+    paid_from_id?: string | null
 }
 
 // A manual/off-cycle salary disbursement (Finance Hub "Salary" tab) — structurally identical
@@ -486,7 +489,7 @@ export default function AdvanceManager() {
                             <tr><td colSpan={10} style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', padding: '24px' }}>No advance, EMI, or salary records found.</td></tr>
                         )}
                         {loading && (
-                            <tr><td colSpan={10} style={{ textAlign: 'center', color: 'var(--color-text-tertiary)', padding: '24px' }}>Loading...</td></tr>
+                            <tr><td colSpan={10}><LoadingSpinner padding="32px 0" /></td></tr>
                         )}
                     </tbody>
                 </table>
@@ -589,6 +592,18 @@ function AdvanceForm({ advance, employees, onClose, onSaved }: {
     // "mark salary Paid" cascade) rather than silently resetting it.
     const paymentStatus: 'Paid' | 'Unpaid' = advance?.payment_status || 'Unpaid'
     const [saving, setSaving] = useState(false)
+    // "Paid from" — Super Admin only: company / payroll, or a fund holder's Manager Fund.
+    const [fundInfo, setFundInfo] = useState<{ isSuper: boolean; holders: { id: string; name: string }[] }>({ isSuper: false, holders: [] })
+    const [paidFrom, setPaidFrom] = useState('')
+    useEffect(() => {
+        fetch('/api/funds').then(r => (r.ok ? r.json() : null)).then((d: { isSuperAdmin?: boolean; summary?: { employee_id: string; name: string }[] } | null) => {
+            if (!d) return
+            const holders = (d.summary || []).map(h => ({ id: h.employee_id, name: h.name }))
+            setFundInfo({ isSuper: !!d.isSuperAdmin, holders })
+            if (advance?.paid_from_id && holders.some(h => h.id === advance.paid_from_id)) setPaidFrom(advance.paid_from_id)
+        }).catch(() => { /* field stays hidden */ })
+    }, [advance?.paid_from_id])
+    const paidFromBody = fundInfo.isSuper ? { paid_from: paidFrom } : {}
 
     const isEdit = !!advance
 
@@ -602,12 +617,13 @@ function AdvanceForm({ advance, employees, onClose, onSaved }: {
                 const res = await fetch(`/api/advances/${advance.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ employee_id: employeeId, amount, advance_date: advanceDate, note, payment_status: paymentStatus }),
+                    body: JSON.stringify({ employee_id: employeeId, amount, advance_date: advanceDate, note, payment_status: paymentStatus, ...paidFromBody }),
                 })
                 if (res.ok) {
                     const selectedEmployee = employees.find(e => e.id === employeeId)
                     onSaved({
                         ...advance, employee_id: employeeId, amount, advance_date: advanceDate, note, payment_status: paymentStatus,
+                        ...(fundInfo.isSuper ? { paid_from_id: paidFrom || null } : {}),
                         employee: selectedEmployee ? { id: selectedEmployee.id, name: selectedEmployee.name, employee_id: selectedEmployee.employee_id, avatar_url: selectedEmployee.avatar_url } : advance.employee,
                     }, false)
                     toastSuccess('Advance updated')
@@ -619,7 +635,7 @@ function AdvanceForm({ advance, employees, onClose, onSaved }: {
                 const res = await fetch('/api/advances', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ employee_id: employeeId, amount, advance_date: advanceDate, note, payment_status: paymentStatus }),
+                    body: JSON.stringify({ employee_id: employeeId, amount, advance_date: advanceDate, note, payment_status: paymentStatus, ...paidFromBody }),
                 })
                 if (res.ok) {
                     const json = await res.json()
@@ -659,6 +675,19 @@ function AdvanceForm({ advance, employees, onClose, onSaved }: {
                     <label className="form-label">Date *</label>
                     <input className="form-input" type="date" value={advanceDate} onChange={e => setAdvanceDate(e.target.value)} />
                 </div>
+
+                {fundInfo.isSuper && (
+                    <div>
+                        <label className="form-label">Paid from</label>
+                        <select className="form-input" value={paidFrom} onChange={e => setPaidFrom(e.target.value)}>
+                            <option value="">Company / Payroll</option>
+                            {fundInfo.holders.map(h => <option key={h.id} value={h.id}>{h.name}&apos;s Manager Fund</option>)}
+                        </select>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>
+                            A Manager Fund choice takes the amount out of that person&apos;s fund.
+                        </div>
+                    </div>
+                )}
 
                 <div>
                     <label className="form-label">Note</label>

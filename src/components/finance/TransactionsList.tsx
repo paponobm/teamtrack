@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 interface Transaction {
     id: string
@@ -123,7 +124,7 @@ export default function TransactionsList() {
                     {filtered.length} TRANSACTIONS
                 </div>
                 {loading ? (
-                    <div style={{ padding: '24px', textAlign: 'center' }}>Loading...</div>
+                    <LoadingSpinner label="Loading transactions…" padding="40px 0" />
                 ) : filtered.length === 0 ? (
                     <div style={{ padding: '48px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>No transactions found</div>
                 ) : (

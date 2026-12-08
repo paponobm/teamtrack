@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import ModernMonthPicker from '@/components/ui/ModernMonthPicker'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 interface Budget {
     id: string
@@ -99,7 +100,7 @@ export default function BudgetsManager() {
         if (res.ok) fetchData()
     }
 
-    if (loading) return <div style={{ padding: '24px', textAlign: 'center' }}>Loading budgets...</div>
+    if (loading) return <LoadingSpinner label="Loading budgets…" />
 
     const totalBudget = budgets.reduce((s, b) => s + Number(b.amount), 0)
     const totalSpent = budgets.reduce((s, b) => s + (b.spent || 0), 0)

@@ -24,7 +24,9 @@ export async function createLinkedExpense(db: Db, params: {
     amount: number
     date: string
     note: string | null
-    submittedBy: string
+    submittedBy: string | null
+    /** Who approved it — defaults to the submitter (an advance is approved the moment it's made). */
+    approvedBy?: string
 }): Promise<string | null> {
     const { rows: [employee] } = await db.query(`SELECT name FROM employees WHERE id = $1`, [params.employeeId])
     const employeeName = employee?.name || 'employee'
@@ -32,8 +34,8 @@ export async function createLinkedExpense(db: Db, params: {
     try {
         const { rows: [expense] } = await db.query(
             `INSERT INTO expenses (date, category, description, amount, payment_status, submitted_by, approved_by, note)
-             VALUES ($1, $2, $3, $4, 'paid', $5, $5, $6) RETURNING id`,
-            [params.date, ADVANCE_EXPENSE_CATEGORY, buildDescription(employeeName), params.amount, params.submittedBy, params.note]
+             VALUES ($1, $2, $3, $4, 'paid', $5, $7, $6) RETURNING id`,
+            [params.date, ADVANCE_EXPENSE_CATEGORY, buildDescription(employeeName), params.amount, params.submittedBy, params.note, params.approvedBy ?? params.submittedBy]
         )
         return expense.id
     } catch {
@@ -62,4 +64,20 @@ export async function syncLinkedExpense(db: Db, expenseId: string, params: {
 
 export async function deleteLinkedExpense(db: Db, expenseId: string) {
     await db.query(`DELETE FROM expenses WHERE id = $1`, [expenseId])
+}
+
+// "Paid from" for an advance (Super Admin picks it in the Advance form). The linked expense's
+// submitted_by decides whose money it is: a fund holder's id → it comes out of their Manager
+// Fund; otherwise it's company / payroll money. Returns the submitted_by to store.
+//   paidFrom = a fund holder's employee id → that holder
+//   paidFrom = '' (Company / Payroll)      → the person recording it, unless they hold a fund
+//                                             themselves (then nobody, so no fund is charged)
+export async function resolveAdvancePaidFrom(db: Db, actorId: string, paidFrom: string): Promise<{ submittedBy: string | null } | { error: string }> {
+    const { rows: holders } = await db.query(`SELECT DISTINCT employee_id FROM fund_allocations`)
+    const holderIds = new Set(holders.map((h: { employee_id: string }) => h.employee_id))
+    if (paidFrom) {
+        if (!holderIds.has(paidFrom)) return { error: 'That person has no Manager Fund' }
+        return { submittedBy: paidFrom }
+    }
+    return { submittedBy: holderIds.has(actorId) ? null : actorId }
 }

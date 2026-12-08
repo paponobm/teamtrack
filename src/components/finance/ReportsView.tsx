@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react'
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
 import ModernDatePicker from '@/components/ui/ModernDatePicker'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 const COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316', '#6366F1', '#84CC16']
 
@@ -48,7 +49,7 @@ export default function ReportsView() {
         }
     }
 
-    if (loading) return <div style={{ padding: '24px', textAlign: 'center' }}>Loading reports...</div>
+    if (loading) return <LoadingSpinner label="Loading reports…" />
     if (!report) return <div style={{ padding: '24px', textAlign: 'center' }}>Error loading reports.</div>
 
     return (

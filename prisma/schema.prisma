@@ -479,6 +479,11 @@ model expenses {
   payment_gateway                            String?
   invoice_id                                 String?
   fund_id                                    String?          @db.Uuid
+  owner_check                                String?
+  owner_check_note                           String?
+  owner_checked_at                           DateTime?        @db.Timestamptz(6)
+  approved_at                                DateTime?        @db.Timestamptz(6)
+  external_ref                               String?          @unique
   advances                                   advances[]
   emis                                       emis[]
   salary_payments                            salary_payments[]
@@ -537,6 +542,10 @@ model cashouts {
   // admin's allocated budget by the cashed-out amount — deleting the cashout removes this too,
   // so Team Funds never keeps a stale allocation for a reversed cashout.
   fund_allocation_id  String?            @db.Uuid
+  // Provider's transaction ID and the cash-out fee — the fee is its own paid expense (fee_expense_id).
+  trx_id              String?
+  fee                 Decimal            @default(0) @db.Decimal(12, 2)
+  fee_expense_id      String?            @db.Uuid
   employees           employees?         @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
   fund_allocations    fund_allocations?  @relation(fields: [fund_allocation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
@@ -553,6 +562,10 @@ model fund_transactions {
   note          String?
   created_by    String?    @db.Uuid
   created_at    DateTime?  @default(now()) @db.Timestamptz(6)
+  // Provider's transaction ID and the transfer fee — the fee is its own paid expense (fee_expense_id).
+  trx_id         String?
+  fee            Decimal    @default(0) @db.Decimal(12, 2)
+  fee_expense_id String?    @db.Uuid
   employees     employees? @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([created_at(sort: Desc)], map: "idx_fund_transactions_created_at")
@@ -1388,4 +1401,25 @@ model content_calendar_products {
   name       String?
   cat        String?
   created_at DateTime? @default(now()) @db.Timestamptz(6)
+}
+
+model expense_groups {
+  id                 String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name               String
+  kind               String               @default("business")
+  color              String               @default("#64748B")
+  sort_order         Int                  @default(0)
+  created_at         DateTime?            @default(now()) @db.Timestamptz(6)
+  expense_categories expense_categories[]
+}
+
+model expense_categories {
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String          @unique
+  group_id       String?         @db.Uuid
+  monthly_budget Decimal?        @db.Decimal(12, 2)
+  is_active      Boolean         @default(true)
+  sort_order     Int             @default(0)
+  created_at     DateTime?       @default(now()) @db.Timestamptz(6)
+  expense_groups expense_groups? @relation(fields: [group_id], references: [id], onUpdate: NoAction)
 }

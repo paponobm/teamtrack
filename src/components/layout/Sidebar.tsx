@@ -67,6 +67,7 @@ const navItems = [
         adminOnly: 'super' as const,
         items: [
             { labelKey: 'nav.appearance', href: '/settings/appearance', icon: 'appearance', slugs: null, adminOnly: 'super' as const },
+            { labelKey: 'Expense Categories', href: '/settings/expense-categories', icon: 'settings', slugs: null, adminOnly: 'super' as const },
             { labelKey: 'nav.auditLog', href: '/audit-log', icon: 'audit', slugs: null, adminOnly: 'super' as const },
             { labelKey: 'nav.settings', href: '/settings', icon: 'settings', slugs: null, adminOnly: 'super' as const },
         ]

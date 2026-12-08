@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
+import LoadingSpinner from '@/components/finance/LoadingSpinner'
 
 interface Fund {
     id: string
@@ -109,7 +110,7 @@ export default function FundsManager() {
     const totalBalance = funds.reduce((acc, f) => acc + Number(f.balance), 0)
 
     if (loading) {
-        return <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-tertiary)' }}>Loading funds...</div>
+        return <LoadingSpinner label="Loading funds…" />
     }
 
     return (
