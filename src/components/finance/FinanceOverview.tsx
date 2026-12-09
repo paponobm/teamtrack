@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
 import { accountName, accountNumberShort } from '@/lib/incomeDisplay'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 // Finance → Overview (Super Admin). Every taka in, every taka out, and where it is sitting now.
 // Read-only: the numbers come from /api/finance/overview, which uses the same rules as the
@@ -69,6 +70,9 @@ export default function FinanceOverview({ refreshKey = 0, onManageAccounts }: Pr
     const [loadedKey, setLoadedKey] = useState<string | null>(null)
     const [filter, setFilter] = useState<'all' | 'income' | 'expense' | 'transfer'>('all')
     const [showAll, setShowAll] = useState(false)
+    const [liveKey, setLiveKey] = useState(0)
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => setLiveKey(k => k + 1))
 
     useEffect(() => {
         if (from > to) return
@@ -79,7 +83,7 @@ export default function FinanceOverview({ refreshKey = 0, onManageAccounts }: Pr
             .catch(() => { /* keep what we have */ })
             .finally(() => { if (!cancelled) setLoadedKey(`${from}|${to}`) })
         return () => { cancelled = true }
-    }, [from, to, refreshKey])
+    }, [from, to, refreshKey, liveKey])
 
     const moves = useMemo(() => (data?.movement ?? []).filter(m =>
         filter === 'all' || (filter === 'transfer' ? m.kind === 'cashout' || m.kind === 'transfer' : m.kind === filter)), [data, filter])

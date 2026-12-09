@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 // Finance → Accounts & Transfers. Balances of every account, and moving money between them:
 //   Cash Out  — a mobile wallet / bank → a person's cash box (POST /api/finance/cashouts; also
@@ -77,6 +78,8 @@ export default function AccountsTransfers({ addAccountOpen = false, onAddAccount
             .finally(() => { if (!cancelled) setLoadedMonth(month) })
         return () => { cancelled = true }
     }, [month, reloadKey])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => setReloadKey(k => k + 1))
 
     const reload = () => setReloadKey(k => k + 1)
 
@@ -281,7 +284,7 @@ export default function AccountsTransfers({ addAccountOpen = false, onAddAccount
                                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 800, whiteSpace: 'nowrap' }}>{tk(h.amount)}</td>
                                         <td style={{ padding: '12px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap', color: h.fee > 0 ? '#C2410C' : 'var(--color-text-tertiary)' }}>{h.fee > 0 ? tk(h.fee) : '—'}</td>
                                         <td style={{ padding: '8px 12px 8px 0', textAlign: 'right' }}>
-                                            {(data.isSuperAdmin || h.created_by === data.me) && (
+                                            {data.isSuperAdmin && (
                                                 <button className="btn btn-ghost btn-sm" onClick={() => remove(h)} title="Delete" style={{ padding: '4px', color: '#DC2626' }}>
                                                     <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
                                                 </button>

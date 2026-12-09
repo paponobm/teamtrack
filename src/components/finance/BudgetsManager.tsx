@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import ModernMonthPicker from '@/components/ui/ModernMonthPicker'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface Budget {
     id: string
@@ -29,8 +30,8 @@ export default function BudgetsManager() {
     const [form, setForm] = useState({ category_id: '', amount: '' })
     const [saving, setSaving] = useState(false)
 
-    const fetchData = async () => {
-        setLoading(true)
+    const fetchData = async (silent = false) => {
+        if (silent !== true) setLoading(true)
         const [budgetsRes, categoriesRes] = await Promise.all([
             fetch(`/api/finance/budgets?period=${period}`),
             fetch('/api/finance/categories')
@@ -74,6 +75,8 @@ export default function BudgetsManager() {
     useEffect(() => {
         fetchData()
     }, [period])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => fetchData(true))
 
     const handleSave = async () => {
         setSaving(true)

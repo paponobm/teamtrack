@@ -9,6 +9,7 @@ import {
     IconSearch, IconEdit, IconTrash, IconChevronLeft, IconChevronRight, IconCalendar, IconPrinter, IconTrendingUp,
 } from '@/components/icons/Icons'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface Advance {
     id: string
@@ -133,8 +134,8 @@ export default function AdvanceManager() {
     // money). Clicking the same card again (or Total Employees) clears back to 'all'.
     const [cardFilter, setCardFilter] = useState<'all' | 'advance' | 'emi' | 'salary' | 'advancePaid' | 'advanceDue' | 'emiPaid' | 'emiDue'>('all')
 
-    const fetchData = useCallback(async () => {
-        setLoading(true)
+    const fetchData = useCallback(async (silent = false) => {
+        if (silent !== true) setLoading(true)
         try {
             const params = new URLSearchParams()
             if (dateRangeMode === 'today') {
@@ -169,6 +170,8 @@ export default function AdvanceManager() {
     }, [dateRangeMode, refDate, customStart, customEnd])
 
     useEffect(() => { fetchData() }, [fetchData])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => fetchData(true))
 
     useEffect(() => {
         fetch('/api/members?status=active').then(r => r.json()).then(d => { if (Array.isArray(d)) setEmployees(d) })

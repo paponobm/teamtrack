@@ -126,11 +126,11 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id')
     if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-    const isSuperAdmin = auth.employee.roleLevel <= 2
-    const { rows: [existing] } = await db.query(`SELECT * FROM cashouts WHERE id = $1`, [id])
-    if (!isSuperAdmin && existing && existing.created_by !== auth.employee.id) {
-        return NextResponse.json({ error: 'You can only delete cashouts you created' }, { status: 403 })
+    // Only a Super Admin may delete — not even the admin who created it.
+    if (auth.employee.roleLevel > 2) {
+        return NextResponse.json({ error: 'Only a Super Admin can delete this' }, { status: 403 })
     }
+    const { rows: [existing] } = await db.query(`SELECT * FROM cashouts WHERE id = $1`, [id])
 
     await db.query(`DELETE FROM cashouts WHERE id = $1`, [id])
     if (existing?.fund_allocation_id) {

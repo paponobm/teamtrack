@@ -9,6 +9,7 @@ import {
     IconSearch, IconEdit, IconTrash, IconChevronLeft, IconChevronRight,
 } from '@/components/icons/Icons'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface ProvidentFund {
     id: string
@@ -116,8 +117,8 @@ export default function ProvidentFundManager() {
     const [editing, setEditing] = useState<ProvidentFund | null>(null)
     const [zoomedAvatar, setZoomedAvatar] = useState<{ url: string; name: string } | null>(null)
 
-    const fetchFunds = useCallback(async () => {
-        setLoading(true)
+    const fetchFunds = useCallback(async (silent = false) => {
+        if (silent !== true) setLoading(true)
         try {
             const res = await fetch('/api/provident-funds')
             if (res.ok) {
@@ -130,6 +131,8 @@ export default function ProvidentFundManager() {
     }, [])
 
     useEffect(() => { fetchFunds() }, [fetchFunds])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => fetchFunds(true))
 
     useEffect(() => {
         fetch('/api/members?status=active').then(r => r.json()).then(d => { if (Array.isArray(d)) setEmployees(d) })

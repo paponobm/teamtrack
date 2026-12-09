@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface Fund {
     id: string
@@ -27,8 +28,8 @@ export default function FundsManager() {
     const [editForm, setEditForm] = useState({ balance: '' })
     const [saving, setSaving] = useState(false)
 
-    const fetchFunds = useCallback(async () => {
-        setLoading(true)
+    const fetchFunds = useCallback(async (silent = false) => {
+        if (silent !== true) setLoading(true)
         try {
             const res = await fetch('/api/finance/funds')
             if (res.ok) {
@@ -45,6 +46,8 @@ export default function FundsManager() {
     useEffect(() => {
         fetchFunds()
     }, [fetchFunds])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => fetchFunds(true))
 
     const handleAddSubmit = async () => {
         setSaving(true)

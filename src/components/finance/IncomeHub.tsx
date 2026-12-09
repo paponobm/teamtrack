@@ -5,6 +5,7 @@ import { motion } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
 import LoadingSpinner from '@/components/finance/LoadingSpinner'
 import { accountColor, accountName, getIncomeSourceDisplay } from '@/lib/incomeDisplay'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 // Finance → Income. Three sources:
 //   Cash          — recorded here (POST /api/income). Its `source` is the account that received
@@ -68,6 +69,8 @@ export default function IncomeHub({ refreshKey = 0 }: Props) {
             .finally(() => { if (!cancelled) setLoadedMonth(month) })
         return () => { cancelled = true }
     }, [month, refreshKey, reloadKey])
+    // Live: re-read quietly every 15s (and on returning to the tab).
+    useLiveRefresh(() => setReloadKey(k => k + 1))
 
     const entries = useMemo(() => data?.entries ?? [], [data])
     const shown = useMemo(() => {
@@ -289,15 +292,19 @@ export default function IncomeHub({ refreshKey = 0 }: Props) {
                                             <td style={{ padding: '12px', whiteSpace: 'nowrap', fontWeight: 500 }}>{dayLabel(e.day)}</td>
                                             <td style={{ padding: '12px', whiteSpace: 'nowrap' }}>{advance ? 'Order Advance' : e.source === 'Product Sell' ? 'Product Sell' : 'Cash'}</td>
                                             <td style={{ padding: '12px', whiteSpace: 'nowrap', fontWeight: 600 }} title={e.description || ''}>{orderOf(e) || <span style={{ color: 'var(--color-text-tertiary)', fontWeight: 400 }}>—</span>}</td>
-                                            <td style={{ padding: '12px', whiteSpace: 'nowrap', fontWeight: 600, color: accountColor(acct, display.color) }}>{acct ? accountName(acct) : '—'}</td>
+                                            <td style={{ padding: '12px', whiteSpace: 'nowrap' }}>
+                                                <div style={{ fontWeight: 600, color: accountColor(acct, display.color) }}>{acct ? accountName(acct) : '—'}</div>
+                                                {/* who added it (for an Order Advance: who verified it in Work Log) */}
+                                                <div style={{ fontSize: '0.75rem', fontWeight: 500, color: 'var(--color-text-tertiary)', marginTop: '2px' }}>by {e.added_by_name || 'Auto'}</div>
+                                            </td>
                                             <td style={{ padding: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.8125rem', whiteSpace: 'nowrap' }}>{e.trx_id || <span style={{ color: 'var(--color-text-tertiary)' }}>—</span>}</td>
                                             <td style={{ padding: '12px', whiteSpace: 'nowrap' }}>
                                                 <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 8px', borderRadius: '999px', color: GREEN, background: 'rgba(16,185,129,0.12)' }}>{advance ? 'Verified' : 'Received'}</span>
                                             </td>
                                             <td style={{ padding: '12px', textAlign: 'right', fontWeight: 800, whiteSpace: 'nowrap', color: display.amountColor }}>{tk(e.amount)}</td>
                                             <td style={{ padding: '8px 12px 8px 0', textAlign: 'right' }}>
-                                                {/* Order Advance follows its Work Log entry, so it isn't deleted here. */}
-                                                {!advance && (data.isSuperAdmin || e.added_by === data.me) && (
+                                                {/* Only a Super Admin can delete. Order Advance follows its Work Log entry, so it isn't deleted here. */}
+                                                {!advance && data.isSuperAdmin && (
                                                     <button className="btn btn-ghost btn-sm" onClick={() => remove(e)} title="Delete" style={{ padding: '4px', color: '#DC2626' }}>
                                                         <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg>
                                                     </button>

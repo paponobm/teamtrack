@@ -12,7 +12,7 @@ import TransactionsList from '@/components/finance/TransactionsList'
 import CategoriesManager from '@/components/finance/CategoriesManager'
 import BudgetsManager from '@/components/finance/BudgetsManager'
 import ReportsView from '@/components/finance/ReportsView'
-import ManagerFunds from '@/components/finance/ManagerFunds'
+import ManagerFunds, { type PrintKind } from '@/components/finance/ManagerFunds'
 import ExpenseHub from '@/components/finance/ExpenseHub'
 import Link from 'next/link'
 import FundsManager from '@/components/finance/FundsManager'
@@ -22,6 +22,8 @@ import LoadingSpinner from '@/components/finance/LoadingSpinner'
 import AccountsTransfers from '@/components/finance/AccountsTransfers'
 import IncomeHub from '@/components/finance/IncomeHub'
 import FinanceOverview from '@/components/finance/FinanceOverview'
+import ProfitLoss from '@/components/finance/ProfitLoss'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface Expense {
     id: string
@@ -161,10 +163,21 @@ export default function ExpensesPage() {
     // providentFund) are kept — their components, routes, APIs, and data are all still fully
     // intact and reachable by this same state — they're just not currently wired to a visible
     // tab button, pending a later decision on where they belong in the new structure.
-    const [activeTab, setActiveTab] = useState<'expenses' | 'income' | 'transactions' | 'categories' | 'budgets' | 'reports' | 'funds' | 'advance' | 'providentFund' | 'overview' | 'managerFunds' | 'accounts' | 'expenseHub'>('expenseHub')
+    type FinanceTab = 'expenses' | 'income' | 'transactions' | 'categories' | 'budgets' | 'reports' | 'funds' | 'advance' | 'providentFund' | 'overview' | 'managerFunds' | 'accounts' | 'expenseHub'
+    // Until someone picks a tab, the Finance page opens on: Overview for a Super Admin, Manager
+    // Funds for an Admin, Expenses for anyone else with Finance access. (Derived from perms so it
+    // is right on the first render after permissions load.)
+    const [pickedTab, setActiveTab] = useState<FinanceTab | null>(null)
+    const activeTab: FinanceTab = pickedTab ?? (perms.is_super ? 'overview' : (perms.is_admin ? 'managerFunds' : 'expenses'))
     const [funds, setFunds] = useState<{ id: string; name: string }[]>([])
     const [showGiveFund, setShowGiveFund] = useState(false)
+    // Manager Funds → Print menu (Statement / Fund given / Expenses for the selected person)
+    const [showPrintMenu, setShowPrintMenu] = useState(false)
+    const [printRequest, setPrintRequest] = useState<{ kind: PrintKind; id: number } | null>(null)
+    const clearPrintRequest = useCallback(() => setPrintRequest(null), [])
     const [managerFundsKey, setManagerFundsKey] = useState(0)
+    // Reports: Super Admin sees Profit & Loss first; the previous charts stay under "Analytics".
+    const [reportView, setReportView] = useState<'pl' | 'analytics'>('pl')
     const [isFundHolder, setIsFundHolder] = useState(false)
     // Extra categories added in Settings → Expense Categories, for the Add Expense form.
     const [addFromHub, setAddFromHub] = useState(false)
@@ -246,6 +259,8 @@ export default function ExpensesPage() {
         } catch { console.error('Failed to fetch') }
         finally { setLoading(false) }
     }, [dateRange, refDate, customStart, customEnd, filterSubmitter])
+    // Live: the Entries list re-reads quietly every 15s (and on returning to the tab).
+    useLiveRefresh(fetchExpenses)
 
     useEffect(() => {
         fetchExpenses()
@@ -556,7 +571,8 @@ export default function ExpensesPage() {
         { id: 'expenses', label: 'Expenses' },
         { id: 'managerFunds', label: 'Manager Funds', adminOnly: true },
         { id: 'accounts', label: 'Accounts & Transfers', adminOnly: true },
-        { id: 'reports', label: 'Reports' },
+        // Company-wide numbers — Super Admin only.
+        { id: 'reports', label: 'Reports', superOnly: true },
     ]
     const isComingSoon = MASTER_TABS.some(t => t.id === masterTab && t.soon)
     // The hub is Super-Admin-only; everyone else lands on the previous Expenses overview.
@@ -725,7 +741,7 @@ export default function ExpensesPage() {
                     )}
                     {/* Add Expense — the same form as the Expenses tab, for every admin here */}
                     {masterTab === 'managerFunds' && isAdmin && (
-                        <button className="btn btn-sm btn-secondary" style={{ color: '#0F766E', borderColor: '#0F766E' }} onClick={openAddModal}>
+                        <button className="btn btn-sm" style={{ background: '#C2410C', color: '#fff', border: 'none' }} onClick={openAddModal}>
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
                             Add Expense
                         </button>
@@ -736,6 +752,32 @@ export default function ExpensesPage() {
                             <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" /></svg>
                             Give fund
                         </button>
+                    )}
+                    {/* Print: Statement / Fund given / Expenses of the person and month on screen */}
+                    {masterTab === 'managerFunds' && isAdmin && (
+                        <div style={{ position: 'relative' }}>
+                            <button className="btn btn-sm btn-secondary" style={{ color: '#0F766E', borderColor: '#0F766E' }} onClick={() => setShowPrintMenu(v => !v)} aria-haspopup="menu" aria-expanded={showPrintMenu}>
+                                <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M5 4v3H4a2 2 0 00-2 2v3a2 2 0 002 2h1v2a2 2 0 002 2h6a2 2 0 002-2v-2h1a2 2 0 002-2V9a2 2 0 00-2-2h-1V4a2 2 0 00-2-2H7a2 2 0 00-2 2zm8 0H7v3h6V4zm0 8H7v4h6v-4z" clipRule="evenodd" /></svg>
+                                Print
+                                <svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                            </button>
+                            {showPrintMenu && (
+                                <>
+                                    <div onClick={() => setShowPrintMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 40 }} />
+                                    <div role="menu" style={{ position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 41, minWidth: '200px', padding: '6px', borderRadius: '12px', background: 'var(--color-bg-primary, #fff)', border: '1px solid var(--color-border-light)', boxShadow: '0 10px 30px rgba(0,0,0,0.12)' }}>
+                                        {([['statement', 'Statement', 'Opening, received, spent, in hand'], ['funds', 'Fund given', 'Every fund handed over'], ['expenses', 'Expenses', 'Every expense with status']] as const).map(([k, label, hint]) => (
+                                            <button key={k} role="menuitem" onClick={() => { setShowPrintMenu(false); setPrintRequest({ kind: k, id: Date.now() }) }}
+                                                style={{ display: 'block', width: '100%', textAlign: 'left', padding: '8px 10px', border: 'none', borderRadius: '8px', background: 'transparent', cursor: 'pointer', color: 'var(--color-text-primary)' }}
+                                                onMouseEnter={e => { e.currentTarget.style.background = 'var(--color-bg-secondary)' }}
+                                                onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}>
+                                                <div style={{ fontSize: '0.875rem', fontWeight: 700 }}>{label}</div>
+                                                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>{hint}</div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </>
+                            )}
+                        </div>
                     )}
                     {masterTab === 'income' && isAdmin && (
                         <>
@@ -797,8 +839,22 @@ export default function ExpensesPage() {
             {activeTab === 'budgets' && <BudgetsManager />}
             {activeTab === 'advance' && isAdmin && <AdvanceManager />}
             {activeTab === 'providentFund' && isAdmin && <ProvidentFundManager />}
-            {activeTab === 'reports' && <ReportsView />}
+            {activeTab === 'reports' && isSuperAdmin && (
+                <div style={{ display: 'flex', gap: '4px', padding: '4px', borderRadius: '12px', background: 'var(--color-bg-secondary)', width: 'fit-content', marginBottom: '20px' }}>
+                    {([['pl', 'Profit & Loss'], ['analytics', 'Analytics']] as const).map(([v, l]) => (
+                        <button key={v} onClick={() => setReportView(v)} style={{
+                            padding: '8px 16px', borderRadius: '9px', border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: '0.875rem',
+                            background: reportView === v ? 'var(--color-bg-primary, #fff)' : 'transparent',
+                            color: reportView === v ? '#1D4ED8' : 'var(--color-text-secondary)',
+                            boxShadow: reportView === v ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                        }}>{l}</button>
+                    ))}
+                </div>
+            )}
+            {activeTab === 'reports' && isSuperAdmin && reportView === 'pl' && <ProfitLoss />}
+            {activeTab === 'reports' && isSuperAdmin && reportView === 'analytics' && <ReportsView />}
             {activeTab === 'managerFunds' && isAdmin && <ManagerFunds giveFundOpen={showGiveFund} onGiveFundClose={() => setShowGiveFund(false)} refreshKey={managerFundsKey}
+                printRequest={printRequest} onPrintDone={clearPrintRequest}
                 onEditExpense={x => openEditModal({
                     id: x.id, date: x.day || '', category: x.category, description: x.description, amount: x.amount,
                     payment_method: x.payment_method, fund_id: x.fund_id, invoice_id: x.invoice_id, note: x.note,

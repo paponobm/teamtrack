@@ -113,13 +113,9 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id')
     if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
 
-    // A regular Admin may only delete income they added; Super Admins may delete any.
-    const isSuperAdmin = auth.employee.roleLevel <= 2
-    if (!isSuperAdmin) {
-        const { rows: [existing] } = await db.query(`SELECT added_by FROM income WHERE id = $1`, [id])
-        if (existing && existing.added_by !== auth.employee.id) {
-            return NextResponse.json({ error: 'You can only delete income you added' }, { status: 403 })
-        }
+    // Only a Super Admin may delete income — not even the admin who added it.
+    if (auth.employee.roleLevel > 2) {
+        return NextResponse.json({ error: 'Only a Super Admin can delete income' }, { status: 403 })
     }
 
     await db.query(`DELETE FROM income WHERE id = $1`, [id])

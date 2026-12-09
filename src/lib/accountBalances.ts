@@ -16,12 +16,16 @@ export const KNOWN_ACCOUNTS = ['bKash - Personal(01601251704)', 'bKash - Merchan
 // deliberately scopes a plain Admin to only what they personally recorded — so this always
 // aggregates org-wide regardless of who calls it.
 // (Moved here unchanged from /api/finance/account-balances so Accounts & Transfers shares it.)
-export async function computeAccountBalances(db: Pool): Promise<{ account: string; amount: number }[]> {
+// `before` (YYYY-MM-DD, optional): only count money dated before that day — the balance as it
+// stood at the start of that day (used by the Profit & Loss cash check). Omitted = all time.
+export async function computeAccountBalances(db: Pool, before?: string): Promise<{ account: string; amount: number }[]> {
+    const cut = before ? ' AND date < $1' : ''
+    const p = before ? [before] : []
     const [{ rows: income }, { rows: expenses }, { rows: cashouts }, { rows: transactions }, { rows: funds }] = await Promise.all([
-        db.query(`SELECT amount, source, note FROM income WHERE source IS DISTINCT FROM 'Monthly_Budget'`),
-        db.query(`SELECT amount, payment_method FROM expenses WHERE payment_status = 'paid' AND payment_method IS NOT NULL`),
-        db.query(`SELECT amount, account, destination FROM cashouts`),
-        db.query(`SELECT amount, from_account, to_account FROM fund_transactions`),
+        db.query(`SELECT amount, source, note FROM income WHERE source IS DISTINCT FROM 'Monthly_Budget'${cut}`, p),
+        db.query(`SELECT amount, payment_method FROM expenses WHERE payment_status = 'paid' AND payment_method IS NOT NULL${cut}`, p),
+        db.query(`SELECT amount, account, destination FROM cashouts${before ? ' WHERE date < $1' : ''}`, p),
+        db.query(`SELECT amount, from_account, to_account FROM fund_transactions${before ? ' WHERE date < $1' : ''}`, p),
         db.query(`SELECT name FROM finance_funds`),
     ])
 
@@ -60,12 +64,12 @@ export async function computeAccountBalances(db: Pool): Promise<{ account: strin
  * (employees.allocated_fund) and accounts added with "+ Add account" — in Payment Gateway order.
  * (Moved unchanged from /api/finance/accounts so the Finance Overview shows the same numbers.)
  */
-export async function computeRealAccountBalances(db: Pool): Promise<{
+export async function computeRealAccountBalances(db: Pool, before?: string): Promise<{
     balances: { account: string; amount: number }[]
     holders: { id: string; name: string; allocated_fund: string }[]
 }> {
     const [allBalances, { rows: holders }, { rows: added }] = await Promise.all([
-        computeAccountBalances(db),
+        computeAccountBalances(db, before),
         db.query(
             `SELECT id, name, allocated_fund FROM employees
              WHERE allocated_fund IS NOT NULL AND btrim(allocated_fund) <> '' AND COALESCE(is_active, true)
