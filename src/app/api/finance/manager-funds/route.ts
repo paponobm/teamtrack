@@ -1,6 +1,7 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { approvePendingExpenses, stampApprovedAt } from '@/lib/expenseApproval'
 import { NextResponse } from 'next/server'
+import { adjustmentFor, dhakaMonth, loadOpeningOverrides, saveOpeningOverride } from '@/lib/fundOpening'
 
 // Manager Funds — a month-by-month statement for every fund holder, built on the same data as
 // Team Funds (/api/funds): money in = fund_allocations, money out = PAID expenses submitted by
@@ -11,6 +12,9 @@ import { NextResponse } from 'next/server'
 //   received = allocations made during the month
 //   spent    = paid expenses dated in the month
 //   closing  = opening + received − spent  ("should be in hand")
+//
+// The owner can set the opening balance of the current month by hand (manager_fund_openings);
+// that month and every later one then carry on from the typed figure (see lib/fundOpening).
 //
 // Super Admin sees every holder; a plain Admin only sees their own statement.
 
@@ -90,6 +94,7 @@ export async function GET(request: Request) {
     }
 
     const empById = Object.fromEntries(emps.map(e => [e.id, e]))
+    const overrides = await loadOpeningOverrides(db, holderIds)
 
     const holders = holderIds.map(id => {
         const e = empById[id]
@@ -104,7 +109,16 @@ export async function GET(request: Request) {
         const monthAllocs = myAllocs.filter(a => a.day >= start && a.day < next)
         const monthExps = myExps.filter(x => x.day && (x.day as string) >= start && (x.day as string) < next)
 
-        const opening = allocBefore - spentBefore
+        // Auto opening of any month = allocations − paid expenses dated before its 1st. If the owner
+        // typed an opening for this month (or an earlier one), carry on from that figure instead.
+        const autoOpeningAt = (m: string) => {
+            const d = `${m}-01`
+            return myAllocs.filter(a => a.day < d).reduce((s, a) => s + Number(a.amount || 0), 0)
+                - myExps.filter(x => x.day && (x.day as string) < d).reduce((s, x) => s + Number(x.amount || 0), 0)
+        }
+        const autoOpening = allocBefore - spentBefore
+        const { adjustment, anchor } = adjustmentFor(overrides, id, month, autoOpeningAt)
+        const opening = autoOpening + adjustment
         const received = monthAllocs.reduce((s, a) => s + Number(a.amount || 0), 0)
         const spent = monthExps.reduce((s, x) => s + Number(x.amount || 0), 0)
         const monthAll = myAll.filter(x => x.day && (x.day as string) >= start && (x.day as string) < next)
@@ -119,6 +133,9 @@ export async function GET(request: Request) {
             avatar_url: e?.avatar_url || null,
             role: e?.role_name || '-',
             opening,
+            opening_auto: autoOpening,
+            // true when this month's opening was typed by the owner (not carried from an earlier month)
+            opening_set: anchor?.month === month,
             received,
             spent,
             pending,
@@ -147,7 +164,7 @@ export async function GET(request: Request) {
         }
     }).sort((a, b) => b.received + b.spent - (a.received + a.spent))
 
-    return NextResponse.json({ isSuperAdmin, isFundHolder, month, holders, adminTargets: adminTargetsOf(emps, isSuperAdmin), checksAvailable })
+    return NextResponse.json({ isSuperAdmin, isFundHolder, month, currentMonth: dhakaMonth(), holders, adminTargets: adminTargetsOf(emps, isSuperAdmin), checksAvailable })
 }
 
 function adminTargetsOf(emps: { id: string; name: string; role_level: number | null }[], isSuperAdmin: boolean) {
@@ -212,4 +229,29 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Saving Ask notes needs the latest database migration (run: npx prisma migrate deploy).' }, { status: 503 })
     }
     return NextResponse.json({ asked: ids.length })
+}
+
+// PUT /api/finance/manager-funds — set (or clear) a holder's opening balance for the CURRENT month.
+// Super Admin only. body: { employee_id, month: 'YYYY-MM', amount: number | null }  (null = back to auto)
+export async function PUT(request: Request) {
+    const auth = await requireAuth(2)
+    if (!isAuthed(auth)) return auth
+    const body = await request.json().catch(() => ({}))
+    const employeeId = typeof body.employee_id === 'string' ? body.employee_id : ''
+    const month = typeof body.month === 'string' ? body.month : ''
+    const amount = body.amount === null || body.amount === '' || body.amount === undefined ? null : Number(body.amount)
+    if (!employeeId || !/^\d{4}-\d{2}$/.test(month)) {
+        return NextResponse.json({ error: 'Pick a person and month' }, { status: 400 })
+    }
+    if (month !== dhakaMonth()) {
+        return NextResponse.json({ error: 'Only the current month’s opening balance can be changed' }, { status: 400 })
+    }
+    if (amount !== null && !Number.isFinite(amount)) {
+        return NextResponse.json({ error: 'Enter a valid amount' }, { status: 400 })
+    }
+    const ok = await saveOpeningOverride(auth.db, employeeId, month, amount === null ? null : Math.round(amount * 100) / 100, auth.employee.id)
+    if (!ok) {
+        return NextResponse.json({ error: 'Editing the opening balance needs the latest database migration (run: npx prisma migrate deploy).' }, { status: 503 })
+    }
+    return NextResponse.json({ ok: true })
 }

@@ -1,5 +1,6 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
+import { currentFundAdjustments } from '@/lib/fundOpening'
 
 // Fund system (V3 #18/#19).
 //   allocated = SUM(fund_allocations.amount) for the holder
@@ -44,6 +45,8 @@ export async function GET() {
     // A plain Admin must never see another Admin's fund balance — only Super Admin gets the
     // full cross-admin transparency view; a plain Admin's "Team Funds" is just their own card.
     const holderIds = Object.keys(allocatedMap).filter(id => isSuperAdmin || id === auth.employee.id)
+    // Owner's hand-set opening balance (Manager Funds) shifts what is left in hand.
+    const adjustments = await currentFundAdjustments(db, holderIds)
     const summary = holderIds.map(id => {
         const e = empById[id]
         const allocated = allocatedMap[id] || 0
@@ -55,7 +58,7 @@ export async function GET() {
             role: e?.role?.name || '-',
             allocated,
             used,
-            remaining: allocated - used,
+            remaining: allocated - used + (adjustments[id] || 0),
         }
     }).sort((a, b) => b.remaining - a.remaining)
 
@@ -77,7 +80,7 @@ export async function GET() {
         isSuperAdmin,
         summary,
         adminTargets,
-        myFund: { allocated: myAllocated, used: myUsed, remaining: myAllocated - myUsed },
+        myFund: { allocated: myAllocated, used: myUsed, remaining: myAllocated - myUsed + (adjustments[auth.employee.id] || 0) },
         allocations: visibleAllocations.map(a => ({
             id: a.id,
             employee_id: a.employee_id,

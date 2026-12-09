@@ -16,7 +16,7 @@ interface HolderExpense {
 }
 interface Holder {
     employee_id: string; name: string; avatar_url: string | null; role: string
-    opening: number; received: number; spent: number; pending: number; closing: number
+    opening: number; opening_auto?: number; opening_set?: boolean; received: number; spent: number; pending: number; closing: number
     categories: { category: string; amount: number }[]
     funds: { id: string; day: string; amount: number; note: string | null; allocated_by: string | null }[]
     expenses: HolderExpense[]
@@ -78,6 +78,9 @@ export default function ManagerFunds({ giveFundOpen, onGiveFundClose, refreshKey
     const [showFunds, setShowFunds] = useState(false)
     const [form, setForm] = useState({ employee_id: '', amount: '', note: '' })
     const [saving, setSaving] = useState(false)
+    // Opening balance being edited (current month, Super Admin) — null when not editing.
+    const [openingDraft, setOpeningDraft] = useState<string | null>(null)
+    const [savingOpening, setSavingOpening] = useState(false)
 
     const fetchData = useCallback(async () => {
         try {
@@ -126,6 +129,25 @@ export default function ManagerFunds({ giveFundOpen, onGiveFundClose, refreshKey
             await fetchData()
         } catch { toast.error('Action failed') }
         finally { setBusy(false) }
+    }
+
+    // Save (or with null, clear back to auto) the selected holder's opening balance for this month.
+    const saveOpening = async (amount: number | null) => {
+        if (!selected) return
+        if (amount !== null && !Number.isFinite(amount)) { toast.error('Enter a valid amount'); return }
+        setSavingOpening(true)
+        try {
+            const res = await fetch('/api/finance/manager-funds', {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ employee_id: selected.employee_id, month, amount }),
+            })
+            const r = await res.json().catch(() => ({}))
+            if (!res.ok) { toast.error(r.error || 'Could not save the opening balance'); return }
+            toast.success(amount === null ? 'Opening balance back to auto' : 'Opening balance updated')
+            setOpeningDraft(null)
+            await fetchData()
+        } catch { toast.error('Could not save the opening balance') }
+        finally { setSavingOpening(false) }
     }
 
     const handleGiveFund = async () => {
@@ -301,10 +323,10 @@ export default function ManagerFunds({ giveFundOpen, onGiveFundClose, refreshKey
     // Month switcher
     const monthBar = (
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-            <button className="btn btn-secondary btn-sm" onClick={() => { setMonth(m => shiftMonth(m, -1)); setCashCounted(''); setCatFilter(null); setPicked([]) }} title="Previous month">‹</button>
+            <button className="btn btn-secondary btn-sm" onClick={() => { setMonth(m => shiftMonth(m, -1)); setCashCounted(''); setCatFilter(null); setPicked([]); setOpeningDraft(null) }} title="Previous month">‹</button>
             <div style={{ minWidth: '140px', textAlign: 'center', fontWeight: 600, fontSize: '0.9375rem' }}>{monthName(month)}</div>
-            <button className="btn btn-secondary btn-sm" onClick={() => { setMonth(m => shiftMonth(m, 1)); setCashCounted(''); setCatFilter(null); setPicked([]) }} disabled={isThisMonth} title="Next month">›</button>
-            {!isThisMonth && <button className="btn btn-ghost btn-sm" onClick={() => { setMonth(currentMonth()); setCashCounted(''); setCatFilter(null); setPicked([]) }}>This month</button>}
+            <button className="btn btn-secondary btn-sm" onClick={() => { setMonth(m => shiftMonth(m, 1)); setCashCounted(''); setCatFilter(null); setPicked([]); setOpeningDraft(null) }} disabled={isThisMonth} title="Next month">›</button>
+            {!isThisMonth && <button className="btn btn-ghost btn-sm" onClick={() => { setMonth(currentMonth()); setCashCounted(''); setCatFilter(null); setPicked([]); setOpeningDraft(null) }}>This month</button>}
             {loadedMonth !== null && loadedMonth !== month && <LoadingSpinner inline label="Loading month" />}
         </div>
     )
@@ -336,7 +358,7 @@ export default function ManagerFunds({ giveFundOpen, onGiveFundClose, refreshKey
                     const active = selected?.employee_id === h.employee_id
                     const over = h.closing < 0
                     return (
-                        <button key={h.employee_id} onClick={() => { setSelectedId(h.employee_id); setCashCounted(''); setPicked([]); setCatFilter(null); setShowFunds(false) }}
+                        <button key={h.employee_id} onClick={() => { setSelectedId(h.employee_id); setCashCounted(''); setPicked([]); setCatFilter(null); setShowFunds(false); setOpeningDraft(null) }}
                             style={{
                                 textAlign: 'left', cursor: 'pointer', padding: '22px 22px 20px', borderRadius: '16px',
                                 border: `${active ? 2 : 1}px solid ${active ? TEAL : 'var(--color-border-light)'}`,
@@ -364,7 +386,48 @@ export default function ManagerFunds({ giveFundOpen, onGiveFundClose, refreshKey
                     {/* Statement */}
                     <div className="card" style={{ padding: '22px' }}>
                         <div style={{ fontSize: '1.125rem', fontWeight: 700, marginBottom: '12px' }}>{selected.name} · {new Date(`${month}-01T00:00:00`).toLocaleDateString('en-US', { month: 'long' })} statement</div>
-                        <Row label={`Opening balance (1 ${short})`} value={taka(selected.opening)} hint="Left in hand at the end of last month" />
+                        {/* Opening balance — the owner can set it by hand for the current month only;
+                            Should be in hand (and every later month) then counts from the typed figure. */}
+                        {openingDraft !== null ? (
+                            <div style={{ padding: '6px 0' }}>
+                                <div style={{ fontSize: '0.9375rem', marginBottom: '6px' }}>Opening balance (1 {short})</div>
+                                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                    <input className="form-input" type="number" autoFocus value={openingDraft} onChange={e => setOpeningDraft(e.target.value)}
+                                        onKeyDown={e => { if (e.key === 'Enter' && openingDraft.trim() !== '') saveOpening(Number(openingDraft)); if (e.key === 'Escape') setOpeningDraft(null) }}
+                                        placeholder="৳ opening amount" style={{ flex: 1, minWidth: 0 }} />
+                                    <button className="btn btn-sm" style={{ background: TEAL, color: '#fff', border: 'none' }}
+                                        disabled={savingOpening || openingDraft.trim() === ''} onClick={() => saveOpening(Number(openingDraft))}>
+                                        {savingOpening ? 'Saving...' : 'Save'}
+                                    </button>
+                                    <button className="btn btn-secondary btn-sm" disabled={savingOpening} onClick={() => setOpeningDraft(null)}>Cancel</button>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginTop: '6px' }}>
+                                    <span>Auto figure: {taka(selected.opening_auto ?? selected.opening)}</span>
+                                    {selected.opening_set && (
+                                        <button onClick={() => saveOpening(null)} disabled={savingOpening}
+                                            style={{ border: 'none', background: 'transparent', padding: 0, color: TEAL, fontWeight: 600, cursor: 'pointer', fontSize: '0.75rem' }}>
+                                            Reset to auto
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <div title="Left in hand at the end of last month" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '6px 0', fontSize: '0.9375rem' }}>
+                                <span>
+                                    Opening balance (1 {short})
+                                    {selected.opening_set && <span style={{ marginLeft: '6px', fontSize: '0.6875rem', fontWeight: 700, color: '#92400E' }}>set by owner</span>}
+                                </span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <span style={{ fontWeight: 700 }}>{taka(selected.opening)}</span>
+                                    {data.isSuperAdmin && isThisMonth && (
+                                        <button className="btn btn-ghost btn-sm" onClick={() => setOpeningDraft(String(Math.round(selected.opening)))}
+                                            title="Edit opening balance" aria-label="Edit opening balance" style={{ padding: '4px', color: TEAL }}>
+                                            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" /></svg>
+                                        </button>
+                                    )}
+                                </span>
+                            </div>
+                        )}
                         <Row label="+ Fund received" value={taka(selected.received)} color={TEAL} />
                         <Row label="− Spent (paid entries)" value={taka(selected.spent)} color={ORANGE} />
                         {selected.pending > 0 && (

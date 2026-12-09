@@ -3,6 +3,7 @@ import { ADVANCE_EXPENSE_CATEGORY } from '@/lib/advances'
 import { EMI_EXPENSE_CATEGORY, getEmiPaidSummaries } from '@/lib/emis'
 import { approvePendingExpenses, stampApprovedAt } from '@/lib/expenseApproval'
 import { NextResponse } from 'next/server'
+import { currentFundAdjustment } from '@/lib/fundOpening'
 
 // Categories that need proof of payment (a fund/method and an invoice/transaction id) before
 // they can be recorded — mirrors REQUIRE_PROOF_CATEGORIES in the Expense Hub page.
@@ -197,7 +198,7 @@ export async function PUT(request: Request) {
                     [exp.submitted_by]
                 )
                 const used = paidExp.reduce((s, e) => s + Number(e.amount || 0), 0)
-                const remaining = allocated - used
+                const remaining = allocated - used + await currentFundAdjustment(db, exp.submitted_by)
                 const thisAmount = Number(('amount' in safeUpdate ? safeUpdate.amount : exp.amount) || 0)
                 if (thisAmount > remaining) {
                     return NextResponse.json({ error: `Approving this exceeds the available fund (remaining ৳${remaining.toLocaleString()}). Allocate more fund before approving.` }, { status: 409 })

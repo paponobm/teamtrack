@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { currentFundAdjustment } from '@/lib/fundOpening'
 
 interface PendingExpense {
     id: string
@@ -51,7 +52,8 @@ export async function approvePendingExpenses(db: Pool, ids: string[], approverId
             `SELECT amount FROM expenses WHERE submitted_by = $1 AND payment_status = 'paid'`,
             [submittedBy]
         )
-        let remaining = allocated - paidExp.reduce((s, e) => s + Number(e.amount || 0), 0)
+        // + the owner's hand-set opening balance adjustment (Manager Funds), if any
+        let remaining = allocated - paidExp.reduce((s, e) => s + Number(e.amount || 0), 0) + await currentFundAdjustment(db, submittedBy)
 
         // Deterministic order (oldest first) so which ones get skipped is predictable.
         const ordered = [...group].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
