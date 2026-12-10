@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import MemberModal from '@/components/members/MemberModal'
 import MembersExportModal from '@/components/members/MembersExportModal'
@@ -131,22 +131,24 @@ export default function MembersPage() {
 
     // /members?member=<id> (e.g. the name link on a Finance advance/salary row) opens that
     // person's profile once. Falls back to fetching them directly if they're not in the list
-    // (e.g. inactive), then clears the param so a reload doesn't reopen it.
-    const [linkedMemberId, setLinkedMemberId] = useState<string | null>(() =>
-        typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('member'))
+    // (e.g. inactive). The URL is left as-is on purpose: rewriting history by hand makes the
+    // Next.js router reset this page, which closed the profile again straight away.
+    // Read in the browser after the list has loaded (not in a state initializer — that also
+    // runs during server rendering, where there is no URL, so the link was ignored).
+    const linkHandledRef = useRef<string | null>(null)
     useEffect(() => {
-        if (!linkedMemberId || loading) return
-        const id = linkedMemberId
+        if (loading) return
+        const id = new URLSearchParams(window.location.search).get('member')
+        if (!id || linkHandledRef.current === id) return
+        linkHandledRef.current = id
         const open = (m: Employee) => { setEditingMember(m); setInitialTab('profile'); setShowModal(true) }
-        const clear = () => { setLinkedMemberId(null); window.history.replaceState(null, '', window.location.pathname) }
         const found = members.find(m => m.id === id)
-        if (found) { open(found); clear(); return }
+        if (found) { open(found); return }
         fetch(`/api/members/${encodeURIComponent(id)}`)
             .then(r => (r.ok ? r.json() : null))
             .then(m => { if (m?.id) open(m as Employee) })
             .catch(() => { /* ignore */ })
-            .finally(clear)
-    }, [linkedMemberId, loading, members])
+    }, [loading, members])
 
     useEffect(() => {
         const checkMobile = () => setIsMobile(window.innerWidth <= 768)

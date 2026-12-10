@@ -403,7 +403,7 @@ function describe(e: { description: string | null; person_id?: string | null; pe
     const href = `/members?member=${encodeURIComponent(e.person_id)}`
     const link = (label: string) => (
         <Link href={href} title={`Open ${e.person_name || 'member'}'s profile`}
-            style={{ color: 'inherit', textDecoration: 'underline', textDecorationColor: 'rgba(37,99,235,0.5)', textUnderlineOffset: '3px' }}>{label}</Link>
+            style={{ color: '#2563EB', textDecoration: 'underline', textDecorationColor: 'rgba(37,99,235,0.5)', textUnderlineOffset: '3px' }}>{label}</Link>
     )
     const name = e.person_name || ''
     const at = name ? text.indexOf(name) : -1
