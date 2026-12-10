@@ -12,7 +12,7 @@ interface Group { id: string; name: string; kind: 'business' | 'family' | 'advan
 interface Cat { name: string; group_id: string; cur: number; prev: number; count: number; budget: number | null }
 interface Exp {
     id: string; day: string; category: string; group_id: string; description: string | null; amount: number
-    invoice_id: string | null; spent_by: string; spent_by_id: string | null; source: string; method: string | null
+    invoice_id: string | null; spent_by: string; spent_by_id: string | null; person_id?: string | null; person_name?: string | null; source: string; method: string | null
     auto: boolean; approved_at: string | null; approver: string | null
 }
 interface HubData {
@@ -368,7 +368,7 @@ export default function ExpenseHub({ refreshKey = 0 }: Props) {
                                     <tr key={e.id} style={{ borderTop: '1px solid var(--color-border-light)' }}>
                                         <td style={{ padding: '14px 12px', whiteSpace: 'nowrap', fontWeight: 500 }}>{day(e.day)}</td>
                                         <td style={{ padding: '14px 12px', maxWidth: '260px' }}>
-                                            <div style={{ fontWeight: 700, lineHeight: 1.6 }}>{e.description || '—'}</div>
+                                            <div style={{ fontWeight: 700, lineHeight: 1.6 }}>{describe(e)}</div>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>{e.category} · {groupById[e.group_id]?.name}</div>
                                         </td>
                                         <td style={{ padding: '14px 12px', whiteSpace: 'nowrap', fontSize: '0.9375rem', fontWeight: 500 }}>{e.spent_by}</td>
@@ -394,4 +394,19 @@ export default function ExpenseHub({ refreshKey = 0 }: Props) {
             <style>{`@media (max-width: 1280px) { .expense-hub-groups { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; } } @media (max-width: 1100px) { .expense-hub-groups { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } } @media (max-width: 960px) { .expense-hub-grid { grid-template-columns: 1fr !important; } } @media (max-width: 760px) { .expense-hub-groups { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } } @media (max-width: 460px) { .expense-hub-groups { grid-template-columns: 1fr !important; } }`}</style>
         </motion.div>
     )
+}
+
+// Advance / salary / loan rows: the employee's name links to their Members profile.
+function describe(e: { description: string | null; person_id?: string | null; person_name?: string | null }) {
+    const text = e.description || '—'
+    if (!e.person_id) return text
+    const href = `/members?member=${encodeURIComponent(e.person_id)}`
+    const link = (label: string) => (
+        <Link href={href} title={`Open ${e.person_name || 'member'}'s profile`}
+            style={{ color: 'inherit', textDecoration: 'underline', textDecorationColor: 'rgba(37,99,235,0.5)', textUnderlineOffset: '3px' }}>{label}</Link>
+    )
+    const name = e.person_name || ''
+    const at = name ? text.indexOf(name) : -1
+    if (at < 0) return link(text)
+    return <>{text.slice(0, at)}{link(name)}{text.slice(at + name.length)}</>
 }

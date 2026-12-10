@@ -777,6 +777,43 @@ export default function SalarySheet({ month = currentMonth(), search = '', onPay
                 .payroll-table-scroll::-webkit-scrollbar {
                     display: none;
                 }
+                /* Fixed header row: the table box is its own scroll area (capped at the screen
+                   height), so the header row stays pinned at its top while scrolling rows.
+                   (A sticky header can't follow the page itself — the horizontal-scroll box
+                   around the table would hold it in place.) */
+                .payroll-table-scroll {
+                    max-height: calc(100vh - var(--header-height, 64px) - 40px);
+                    overflow-y: auto;
+                    overscroll-behavior-y: auto;
+                }
+                .payroll-grid-table thead th {
+                    position: sticky;
+                    top: 0;
+                    z-index: 2;
+                    box-shadow: inset 0 -1px 0 var(--color-border-light);
+                }
+                .payroll-grid-table thead .sticky-col-1,
+                .payroll-grid-table thead .sticky-col-2 {
+                    z-index: 4;
+                }
+                /* Header cells must be opaque so rows don't show through while pinned —
+                   same tints as before, laid over the solid surface colour. */
+                .payroll-grid-table thead .earn-col {
+                    background: linear-gradient(rgba(22, 163, 74, 0.05), rgba(22, 163, 74, 0.05)), var(--color-surface);
+                }
+                .payroll-grid-table thead .deduct-col {
+                    background: linear-gradient(rgba(220, 38, 38, 0.05), rgba(220, 38, 38, 0.05)), var(--color-surface);
+                }
+                .payroll-grid-table thead .earning-highlight-col {
+                    background: linear-gradient(rgba(22, 163, 74, 0.06), rgba(22, 163, 74, 0.06)), var(--color-surface);
+                }
+                .payroll-grid-table thead .deduction-highlight-col {
+                    background: linear-gradient(rgba(220, 38, 38, 0.06), rgba(220, 38, 38, 0.06)), var(--color-surface);
+                }
+                .payroll-grid-table thead .payable-highlight {
+                    background: linear-gradient(rgba(22, 163, 74, 0.12), rgba(22, 163, 74, 0.12)), var(--color-surface);
+                    box-shadow: inset 0 0 0 1px rgba(22, 163, 74, 0.25);
+                }
                 .payroll-fixed-scrollbar {
                     position: sticky;
                     bottom: 0;

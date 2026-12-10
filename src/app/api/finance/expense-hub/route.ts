@@ -36,11 +36,18 @@ export async function GET(request: Request) {
     // approved_at comes from a newer migration; read it only if it exists.
     const sql = (withApprovedAt: boolean) =>
         `SELECT e.id, to_char(e.date, 'YYYY-MM-DD') AS day, e.category, e.description, e.amount, e.payment_method,
-            e.invoice_id, e.submitted_by, s.name AS submitter_name, ap.name AS approver_name
+            e.invoice_id, e.submitted_by, s.name AS submitter_name, ap.name AS approver_name,
+            pe.id AS person_id, pe.name AS person_name
             ${withApprovedAt ? ', e.approved_at' : ', NULL::timestamptz AS approved_at'}
          FROM expenses e
          LEFT JOIN employees s ON s.id = e.submitted_by
          LEFT JOIN employees ap ON ap.id = e.approved_by
+         -- The employee an advance / salary / loan expense was paid to (for the name link).
+         LEFT JOIN employees pe ON pe.id = COALESCE(
+            (SELECT employee_id FROM advances WHERE expense_id = e.id LIMIT 1),
+            (SELECT employee_id FROM salary_entries WHERE expense_id = e.id LIMIT 1),
+            (SELECT employee_id FROM salary_payments WHERE expense_id = e.id LIMIT 1),
+            (SELECT employee_id FROM emis WHERE expense_id = e.id LIMIT 1))
          WHERE e.payment_status = 'paid' AND e.date >= $1 AND e.date < $2
          ORDER BY e.date DESC, e.created_at DESC`
     let rows: Record<string, unknown>[]
@@ -83,6 +90,8 @@ export async function GET(request: Request) {
                 // system posted it with no person attached.
                 spent_by: (r.submitter_name as string) || 'Auto',
                 spent_by_id: r.submitted_by || null,
+                person_id: r.person_id || null,
+                person_name: (r.person_name as string) || null,
                 // A fund holder's entry (advances included) comes out of their Manager Fund.
                 // A paid B2B purchase order comes from the sourcing app.
                 source: name === B2B_EXPENSE_CATEGORY ? B2B_SOURCE_LABEL : name === TRANSFER_FEE_CATEGORY ? TRANSFER_FEE_SOURCE_LABEL : r.submitted_by && holderSet.has(r.submitted_by as string) ? 'Manager Funds' : auto ? 'Payroll' : 'Direct',

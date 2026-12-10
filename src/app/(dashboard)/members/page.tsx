@@ -129,6 +129,25 @@ export default function MembersPage() {
 
     useEffect(() => { fetchMembers() }, [fetchMembers])
 
+    // /members?member=<id> (e.g. the name link on a Finance advance/salary row) opens that
+    // person's profile once. Falls back to fetching them directly if they're not in the list
+    // (e.g. inactive), then clears the param so a reload doesn't reopen it.
+    const [linkedMemberId, setLinkedMemberId] = useState<string | null>(() =>
+        typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('member'))
+    useEffect(() => {
+        if (!linkedMemberId || loading) return
+        const id = linkedMemberId
+        const open = (m: Employee) => { setEditingMember(m); setInitialTab('profile'); setShowModal(true) }
+        const clear = () => { setLinkedMemberId(null); window.history.replaceState(null, '', window.location.pathname) }
+        const found = members.find(m => m.id === id)
+        if (found) { open(found); clear(); return }
+        fetch(`/api/members/${encodeURIComponent(id)}`)
+            .then(r => (r.ok ? r.json() : null))
+            .then(m => { if (m?.id) open(m as Employee) })
+            .catch(() => { /* ignore */ })
+            .finally(clear)
+    }, [linkedMemberId, loading, members])
+
     useEffect(() => {
         const checkMobile = () => setIsMobile(window.innerWidth <= 768)
         checkMobile()
