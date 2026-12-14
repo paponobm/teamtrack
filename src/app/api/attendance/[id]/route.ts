@@ -86,12 +86,13 @@ export async function DELETE(
     const db = auth.db
 
     const { id } = await params
-    await db.query(`DELETE FROM attendance WHERE id = $1`, [id])
+    const { rows: [deleted] } = await db.query(`DELETE FROM attendance WHERE id = $1 RETURNING employee_id, date`, [id])
 
     await db.query(
         `INSERT INTO audit_log (actor_id, module, action, target_id, details)
          VALUES ($1, 'attendance', 'delete', $2, $3)`,
-        [auth.employee.id, id, JSON.stringify({ actor_name: auth.employee.name })]
+        // employee_id and date let the device list start that day again (src/lib/zkteco/punchDays.ts).
+        [auth.employee.id, id, JSON.stringify({ actor_name: auth.employee.name, employee_id: deleted?.employee_id, date: deleted?.date })]
     )
 
     return NextResponse.json({ message: 'Attendance record deleted' })

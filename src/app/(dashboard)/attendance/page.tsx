@@ -1,14 +1,16 @@
 'use client'
 
-import { useState, useEffect, useCallback, type CSSProperties } from 'react'
+import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import AttendanceModal from '@/components/attendance/AttendanceModal'
 import AdminLeaves from '@/components/attendance/AdminLeaves'
 import AttendanceReport from '@/components/attendance/AttendanceReport'
+import DevicePunches from '@/components/attendance/DevicePunches'
 import { usePermissions } from '@/lib/PermissionsContext'
 import { useToast } from '@/lib/ToastContext'
 import { formatLongDate } from '@/lib/format'
 import OutBadge from '@/components/common/OutBadge'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface AttendanceRecord {
     id: string
@@ -30,6 +32,35 @@ interface AttendanceRecord {
         is_active: boolean
         department: { id: string; name: string } | null
     }
+}
+
+// Check-in/check-out read from the attendance device (GET /api/biometric/daily). Shown in the list, not saved.
+interface DeviceDay {
+    date: string
+    shown: { employee_id: string; status: string; clock_in: string; clock_out: string | null; employee: AttendanceRecord['employee'] | null }[]
+    notShown: { name: string; punches: string[]; reason: string }[]
+}
+
+// `saved` is the stored attendance row behind a line, or null when the person has only punched on the device.
+type DisplayRow = AttendanceRecord & { saved: AttendanceRecord | null; fromDevice: boolean }
+
+function withDeviceTimes(records: AttendanceRecord[], device: DeviceDay | null): DisplayRow[] {
+    const byEmployee = new Map((device?.shown || []).map(d => [d.employee_id, d]))
+    const rows: DisplayRow[] = records.map(saved => {
+        const d = byEmployee.get(saved.employee_id)
+        byEmployee.delete(saved.employee_id)
+        // Only an automatic absent is replaced. Leave and anything a person entered stays as it is.
+        // When a person entered only the check-out, that check-out is kept and the device gives the check-in.
+        if (!d || saved.status !== 'absent' || saved.clock_in || (saved.notes && !saved.clock_out)) return { ...saved, saved, fromDevice: false }
+        return { ...saved, status: d.status, clock_in: d.clock_in, clock_out: saved.clock_out || d.clock_out, saved, fromDevice: true }
+    })
+    for (const d of byEmployee.values()) {
+        if (d.employee) rows.push({
+            id: `device-${d.employee_id}`, employee_id: d.employee_id, date: device!.date, clock_in: d.clock_in, clock_out: d.clock_out,
+            status: d.status, notes: null, breakMs: 0, employee: d.employee, saved: null, fromDevice: true,
+        })
+    }
+    return rows
 }
 
 interface ActivityLog {
@@ -147,7 +178,7 @@ export default function AttendancePage() {
     const [leaveReason, setLeaveReason] = useState('')
     const [showLeaveModal, setShowLeaveModal] = useState(false)
     const [leaveTargetRecord, setLeaveTargetRecord] = useState<AttendanceRecord | null>(null)
-    const [activeTab, setActiveTab] = useState<'attendance' | 'leaves' | 'report'>('attendance')
+    const [activeTab, setActiveTab] = useState<'attendance' | 'leaves' | 'report' | 'punches'>('attendance')
 
     // Standalone leave modal
     const [showStandaloneLeave, setShowStandaloneLeave] = useState(false)
@@ -205,6 +236,24 @@ export default function AttendancePage() {
         if (perms.is_super || perms.is_admin) setIsAdmin(true)
         if (perms.is_super) setIsSuperAdmin(true)
     }, [perms])
+
+    // Device times are read after every attendance load, then quietly again every 3 seconds.
+    const [device, setDevice] = useState<DeviceDay | null>(null)
+    const deviceRequests = useRef(0)
+    const fetchDevice = useCallback(() => {
+        if (!isAdmin) return
+        deviceRequests.current++
+        fetch(`/api/biometric/daily?date=${date}`)
+            .then(res => (res.ok ? res.json() : null))
+            .then(d => { if (d) setDevice(d) })
+            .catch(() => { /* keep what is shown; the next refresh tries again */ })
+            .finally(() => { deviceRequests.current-- })
+    }, [date, isAdmin])
+    useEffect(() => { fetchDevice() }, [fetchDevice, records])
+    // On a slow connection a refresh waits for the one before it.
+    useLiveRefresh(() => { if (activeTab === 'attendance' && deviceRequests.current === 0) fetchDevice() }, 3_000)
+    const deviceDay = device?.date === date ? device : null
+    const rows = withDeviceTimes(records, deviceDay)
 
     const navigateDate = (dir: number) => {
         const d = new Date(date + 'T00:00:00')
@@ -329,8 +378,11 @@ export default function AttendancePage() {
         }
     }
 
-    const openEditModal = (record: AttendanceRecord) => {
-        setEditingRecord(record)
+    // The form starts with what the list shows (device times included), but changes are compared with
+    // the saved record, so saving a manual check-out also saves the device check-in and status.
+    const openEditModal = (record: DisplayRow) => {
+        if (!record.saved) return
+        setEditingRecord(record.saved)
         setEditForm({
             clock_in: record.clock_in ? new Date(record.clock_in).toTimeString().slice(0, 5) : '',
             clock_out: record.clock_out ? new Date(record.clock_out).toTimeString().slice(0, 5) : '',
@@ -476,10 +528,10 @@ export default function AttendancePage() {
     // for the Attendance Report tab's Total Present card, and elsewhere in the app (dashboard,
     // reports/monthly, reports/commission, attendance/absent all treat present-or-late as present).
     const statCounts = {
-        present: records.filter(r => r.status === 'present' || r.status === 'late').length,
-        absent: records.filter(r => r.status === 'absent').length,
-        late: records.filter(r => r.status === 'late').length,
-        leave: records.filter(r => r.status === 'leave' || r.status === 'half_day' || r.status === 'on_duty').length,
+        present: rows.filter(r => r.status === 'present' || r.status === 'late').length,
+        absent: rows.filter(r => r.status === 'absent').length,
+        late: rows.filter(r => r.status === 'late').length,
+        leave: rows.filter(r => r.status === 'leave' || r.status === 'half_day' || r.status === 'on_duty').length,
     }
 
     const stats = [
@@ -498,7 +550,7 @@ export default function AttendancePage() {
     }
 
     const filteredByStatus = viewingStatus
-        ? records.filter(r => statusFilterMap[viewingStatus]?.includes(r.status))
+        ? rows.filter(r => statusFilterMap[viewingStatus]?.includes(r.status))
         : null
 
     const displayDate = formatLongDate(date)
@@ -509,7 +561,7 @@ export default function AttendancePage() {
             <motion.div className="page-header" variants={item}>
                 <div>
                     <h1 className="page-title">Employee Attendance</h1>
-                    <p className="page-subtitle">{records.length} record{records.length !== 1 ? 's' : ''} for today</p>
+                    <p className="page-subtitle">{rows.length} record{rows.length !== 1 ? 's' : ''} for today</p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                     <button className="btn btn-secondary btn-sm"
@@ -540,7 +592,7 @@ export default function AttendancePage() {
 
             {/* Tabs for Admin View */}
             <motion.div variants={item} style={{ marginBottom: '24px' }}>
-                <div className="tabs" style={{ display: 'inline-flex', background: 'var(--color-bg-primary)', padding: '4px', borderRadius: '12px', border: '1px solid var(--color-border-light)' }}>
+                <div className="tabs" style={{ display: 'inline-flex', maxWidth: '100%', flexWrap: 'wrap', background: 'var(--color-bg-primary)', padding: '4px', borderRadius: '12px', border: '1px solid var(--color-border-light)' }}>
                     <button 
                         className={`tab-btn ${activeTab === 'attendance' ? 'active' : ''}`}
                         onClick={() => setActiveTab('attendance')}
@@ -562,6 +614,15 @@ export default function AttendancePage() {
                     >
                         Attendance Report
                     </button>
+                    {isAdmin && (
+                        <button
+                            className={`tab-btn ${activeTab === 'punches' ? 'active' : ''}`}
+                            onClick={() => setActiveTab('punches')}
+                            style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '0.875rem', fontWeight: 600, color: activeTab === 'punches' ? '#fff' : 'var(--color-text-secondary)', background: activeTab === 'punches' ? '#2563EB' : 'transparent', border: 'none', cursor: 'pointer', transition: 'all 0.2s' }}
+                        >
+                            Device Punches
+                        </button>
+                    )}
                 </div>
             </motion.div>
 
@@ -606,6 +667,15 @@ export default function AttendancePage() {
                 ))}
             </motion.div>
 
+            {!loading && deviceDay && deviceDay.notShown.length > 0 && (
+                <div className="card" style={{ padding: '12px 16px', marginBottom: '16px', fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
+                    <div style={{ fontWeight: 600, marginBottom: '4px' }}>Device punches not used in this list</div>
+                    {deviceDay.notShown.map((n, i) => (
+                        <div key={i}>{n.name} ({n.punches.length === 1 ? n.punches[0].slice(0, 5) : `${n.punches[0].slice(0, 5)} to ${n.punches[n.punches.length - 1].slice(0, 5)}`}): {n.reason}</div>
+                    ))}
+                </div>
+            )}
+
             {/* Attendance Table — filtered in place by the stat card clicked above (no separate
                 detail panel), so the same table always shows either everyone or just the selected
                 status/group. */}
@@ -622,7 +692,7 @@ export default function AttendancePage() {
                         ))}
                     </div>
                 </div>
-            ) : records.length === 0 ? (
+            ) : rows.length === 0 ? (
                 <motion.div className="card" variants={item} style={{ textAlign: 'center', padding: '48px 24px' }}>
                     <svg width="48" height="48" viewBox="0 0 20 20" fill="var(--color-text-tertiary)" style={{ marginBottom: '16px' }}>
                         <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
@@ -631,7 +701,7 @@ export default function AttendancePage() {
                     <p style={{ color: 'var(--color-text-tertiary)', fontSize: '0.875rem', marginBottom: '20px' }}>No attendance has been marked for this date yet.</p>
                     <button className="btn btn-primary" onClick={() => setShowModal(true)}>Mark Attendance</button>
                 </motion.div>
-            ) : (filteredByStatus ?? records).length === 0 ? (
+            ) : (filteredByStatus ?? rows).length === 0 ? (
                 <motion.div className="card" variants={item} style={{ textAlign: 'center', padding: '48px 24px' }}>
                     <h3 style={{ marginBottom: '8px', color: 'var(--color-text-secondary)' }}>
                         No {stats.find(s => s.key === viewingStatus)?.label.toLowerCase()} members
@@ -669,10 +739,11 @@ export default function AttendancePage() {
                             {/* Deactivated (OUT) employees sink to the bottom of the list instead
                                 of sitting wherever they happen to fall — a stable sort, so
                                 everyone else's relative order is otherwise untouched. */}
-                            {[...(filteredByStatus ?? records)].sort((a, b) => Number(a.employee.is_active === false) - Number(b.employee.is_active === false)).map((record) => {
+                            {[...(filteredByStatus ?? rows)].sort((a, b) => Number(a.employee.is_active === false) - Number(b.employee.is_active === false)).map((record) => {
                                 const sc = statusConfig[record.status] || statusConfig.present
+                                const { saved } = record
                                 return (
-                                    <motion.tr key={record.id}
+                                    <motion.tr key={record.employee_id}
                                         initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.2 }}>
                                         <td>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -698,6 +769,8 @@ export default function AttendancePage() {
                                         <td style={{ color: 'var(--color-text-secondary)' }}>{record.employee.department?.name || '-'}</td>
                                         <td>
                                             <span style={{ padding: '3px 10px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, color: sc.color, background: `${sc.color}15` }}>{sc.label}</span>
+                                            {record.fromDevice && <div title="Times read from the attendance device. Not saved to attendance, reports or payroll yet."
+                                                style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>From device</div>}
                                         </td>
                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontFamily: 'inherit' }}>N/A</span> : formatTime(record.clock_in)}
@@ -716,14 +789,14 @@ export default function AttendancePage() {
                                         </td>
                                         <td>
                                             <div style={{ display: 'flex', gap: '4px' }}>
-                                                {record.clock_in && !record.clock_out && isToday && (
+                                                {!record.fromDevice && record.clock_in && !record.clock_out && isToday && (
                                                     <button className="btn btn-secondary btn-sm" onClick={() => handleClockOut(record)} disabled={clockingOutId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         {clockingOutId === record.id ? <div className="spinner" style={{ width: '12px', height: '12px' }} /> : 'Clock Out'}
                                                     </button>
                                                 )}
-                                                {isAdmin && record.status !== 'leave' && (
-                                                    <button className="btn btn-sm" onClick={() => openLeaveModal(record)}
+                                                {isAdmin && saved && record.status !== 'leave' && (
+                                                    <button className="btn btn-sm" onClick={() => openLeaveModal(saved)}
                                                         disabled={markingLeaveId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px', background: 'rgba(124,58,237,0.08)', color: '#7C3AED', border: '1px solid rgba(124,58,237,0.2)' }}>
                                                         {markingLeaveId === record.id ? '...' : '🏠 Leave'}
@@ -732,7 +805,7 @@ export default function AttendancePage() {
                                                 {record.status === 'leave' && (
                                                     <span style={{ fontSize: '0.6875rem', padding: '3px 8px', color: '#7C3AED', fontWeight: 600 }}>On Leave</span>
                                                 )}
-                                                {isAdmin && record.clock_out && (
+                                                {isAdmin && saved?.clock_out && (
                                                     <button className="btn btn-ghost btn-sm" onClick={() => {
                                                         setPointModalRecord(record)
                                                         setPointAmount(5)
@@ -742,7 +815,7 @@ export default function AttendancePage() {
                                                         ⭐ Points
                                                     </button>
                                                 )}
-                                                {isAdmin && (
+                                                {isAdmin && saved && (
                                                     <button className="btn btn-ghost btn-sm" onClick={() => openEditModal(record)} title="Edit record"
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         ✏️ Edit
@@ -761,6 +834,10 @@ export default function AttendancePage() {
             ) : activeTab === 'leaves' ? (
                 <motion.div key="leaves" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.2 }}>
                     <AdminLeaves />
+                </motion.div>
+            ) : activeTab === 'punches' ? (
+                <motion.div key="punches" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.2 }}>
+                    <DevicePunches canManage={isSuperAdmin} />
                 </motion.div>
             ) : (
                 <motion.div key="report" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.2 }}>
