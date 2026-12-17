@@ -82,10 +82,8 @@ export async function POST(request: Request) {
                 await db.query(
                     `INSERT INTO attendance (employee_id, date, status, notes)
                      SELECT employee_id, leave_date, 'leave', 'Approved Leave' FROM UNNEST($1::uuid[], $2::date[]) AS t(employee_id, leave_date)
-                     ON CONFLICT (employee_id, date) DO UPDATE SET status = EXCLUDED.status, notes = EXCLUDED.notes
-                     -- A day with fingerprint-device times changes only when a Super Admin approves.
-                     WHERE $3 OR (attendance.clock_in_source IS NULL AND attendance.clock_out_source IS NULL)`,
-                    [leaves.map(l => l.employee_id), leaves.map(l => l.leave_date), auth.employee.roleLevel <= 2]
+                     ON CONFLICT (employee_id, date) DO UPDATE SET status = EXCLUDED.status, notes = EXCLUDED.notes`,
+                    [leaves.map(l => l.employee_id), leaves.map(l => l.leave_date)]
                 )
             } catch (err) {
                 console.error('Failed to sync attendance for leaves', err)

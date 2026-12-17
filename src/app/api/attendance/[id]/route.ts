@@ -1,6 +1,6 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
-import { DEVICE_LOCKED, isDeviceRecord } from '@/lib/zkteco/applyPunches'
+import { DEVICE_LOCKED } from '@/lib/zkteco/applyPunches'
 
 // PATCH /api/attendance/[id] - update attendance record (clock out, status change, notes). Admin only.
 export async function PATCH(
@@ -13,13 +13,23 @@ export async function PATCH(
 
     const { id } = await params
     const body = await request.json()
-    if (auth.employee.roleLevel > 2 && await isDeviceRecord(db, { id })) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
 
     // Get old record for logging
     const { rows: [oldRecord] } = await db.query(
-        `SELECT employee_id, date, clock_in, clock_out, status, notes FROM attendance WHERE id = $1`,
+        `SELECT employee_id, date, clock_in, clock_out, status, notes, clock_in_source, clock_out_source FROM attendance WHERE id = $1`,
         [id]
     )
+
+    // A Clock In / Clock Out time from the fingerprint device can be changed only by a Super Admin.
+    // Everything else (Leave, Clock Out when there is none yet, status, notes) stays open to Admins.
+    if (auth.employee.roleLevel > 2 && oldRecord && body.status !== 'leave') {
+        const minute = (v: unknown) => (v ? Math.floor(new Date(v as string).getTime() / 60_000) : null)
+        for (const field of ['clock_in', 'clock_out'] as const) {
+            if (body[field] === undefined || oldRecord[`${field}_source`] !== 'device') continue
+            if (minute(body[field]) !== minute(oldRecord[field])) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
+            delete body[field] // the same time sent back by the Edit form: nothing to change
+        }
+    }
 
     const updateFields: Record<string, unknown> = {}
     if (body.clock_out !== undefined) updateFields.clock_out = body.clock_out

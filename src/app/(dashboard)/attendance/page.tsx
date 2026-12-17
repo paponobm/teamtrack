@@ -50,6 +50,16 @@ function withDeviceTimes(records: AttendanceRecord[]): DisplayRow[] {
     return records.map(saved => ({ ...saved, saved, fromDevice: !!(saved.clock_in_source || saved.clock_out_source) }))
 }
 
+// Small note under a Clock In / Clock Out time that came from the fingerprint device.
+function DeviceLabel({ locked }: { locked: boolean }) {
+    return (
+        <div title="Saved from the fingerprint device. Only a Super Admin can change it."
+            style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '4px', fontFamily: 'var(--font-primary)', whiteSpace: 'nowrap' }}>
+            {locked ? '🔒 From device' : 'From device'}
+        </div>
+    )
+}
+
 interface ActivityLog {
     id: string
     actor_id: string
@@ -247,8 +257,8 @@ export default function AttendancePage() {
     }, 5_000)
     const deviceDay = device?.date === date ? device : null
     const rows = withDeviceTimes(records)
-    // Device times can be changed only by a Super Admin (the server refuses anyone else).
-    const locked = (record: DisplayRow) => record.fromDevice && !isSuperAdmin
+    // A Clock In / Clock Out time from the device can be changed only by a Super Admin (the server refuses anyone else).
+    const timeLocked = (source: string | null | undefined) => source === 'device' && !isSuperAdmin
 
     const navigateDate = (dir: number) => {
         const d = new Date(date + 'T00:00:00')
@@ -762,14 +772,14 @@ export default function AttendancePage() {
                                         <td style={{ color: 'var(--color-text-secondary)' }}>{record.employee.department?.name || '-'}</td>
                                         <td>
                                             <span style={{ padding: '3px 10px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, color: sc.color, background: `${sc.color}15` }}>{sc.label}</span>
-                                            {record.fromDevice && <div title="Saved from the fingerprint device. Only a Super Admin can change it."
-                                                style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>{isSuperAdmin ? 'From device' : '🔒 From device'}</div>}
                                         </td>
                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontFamily: 'inherit' }}>N/A</span> : formatTime(record.clock_in)}
+                                            {record.status !== 'leave' && record.clock_in_source === 'device' && <DeviceLabel locked={!isSuperAdmin} />}
                                         </td>
                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontFamily: 'inherit' }}>N/A</span> : formatTime(record.clock_out)}
+                                            {record.status !== 'leave' && record.clock_out_source === 'device' && <DeviceLabel locked={!isSuperAdmin} />}
                                         </td>
                                         <td style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic' }}>N/A</span> : getDuration(record.clock_in, record.clock_out, record.breakMs)}
@@ -782,13 +792,13 @@ export default function AttendancePage() {
                                         </td>
                                         <td>
                                             <div style={{ display: 'flex', gap: '4px' }}>
-                                                {saved?.clock_in && !record.clock_out && isToday && !locked(record) && (
+                                                {saved?.clock_in && !record.clock_out && isToday && (
                                                     <button className="btn btn-secondary btn-sm" onClick={() => handleClockOut(saved)} disabled={clockingOutId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         {clockingOutId === record.id ? <div className="spinner" style={{ width: '12px', height: '12px' }} /> : 'Clock Out'}
                                                     </button>
                                                 )}
-                                                {isAdmin && saved && record.status !== 'leave' && !locked(record) && (
+                                                {isAdmin && saved && record.status !== 'leave' && (
                                                     <button className="btn btn-sm" onClick={() => openLeaveModal(saved)}
                                                         disabled={markingLeaveId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px', background: 'rgba(124,58,237,0.08)', color: '#7C3AED', border: '1px solid rgba(124,58,237,0.2)' }}>
@@ -808,7 +818,7 @@ export default function AttendancePage() {
                                                         ⭐ Points
                                                     </button>
                                                 )}
-                                                {isAdmin && saved && !locked(record) && (
+                                                {isAdmin && saved && (
                                                     <button className="btn btn-ghost btn-sm" onClick={() => openEditModal(record)} title="Edit record"
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         ✏️ Edit
@@ -875,11 +885,13 @@ export default function AttendancePage() {
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                                     <div className="input-group">
                                         <label className="input-label">Clock In</label>
-                                        <input type="time" className="input" value={editForm.clock_in} onChange={e => setEditForm({ ...editForm, clock_in: e.target.value })} />
+                                        <input type="time" className="input" value={editForm.clock_in} onChange={e => setEditForm({ ...editForm, clock_in: e.target.value })}
+                                            disabled={timeLocked(editingRecord.clock_in_source)} title={timeLocked(editingRecord.clock_in_source) ? 'From the fingerprint device: only a Super Admin can change it' : undefined} />
                                     </div>
                                     <div className="input-group">
                                         <label className="input-label">Clock Out</label>
-                                        <input type="time" className="input" value={editForm.clock_out} onChange={e => setEditForm({ ...editForm, clock_out: e.target.value })} />
+                                        <input type="time" className="input" value={editForm.clock_out} onChange={e => setEditForm({ ...editForm, clock_out: e.target.value })}
+                                            disabled={timeLocked(editingRecord.clock_out_source)} title={timeLocked(editingRecord.clock_out_source) ? 'From the fingerprint device: only a Super Admin can change it' : undefined} />
                                     </div>
                                 </div>
                                 {/* Break Time — an employee can take multiple breaks in a day */}

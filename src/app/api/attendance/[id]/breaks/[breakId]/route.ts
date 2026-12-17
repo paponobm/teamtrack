@@ -1,6 +1,5 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
-import { DEVICE_LOCKED, isDeviceRecord } from '@/lib/zkteco/applyPunches'
 
 // PATCH /api/attendance/[id]/breaks/[breakId] - edit a break's start/end time (admin only)
 export async function PATCH(
@@ -12,7 +11,6 @@ export async function PATCH(
     const db = auth.db
 
     const { id, breakId } = await params
-    if (auth.employee.roleLevel > 2 && await isDeviceRecord(db, { id })) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
     const body = await request.json().catch(() => ({}))
 
     const updateFields: Record<string, unknown> = {}
@@ -64,7 +62,6 @@ export async function DELETE(
     const db = auth.db
 
     const { id, breakId } = await params
-    if (auth.employee.roleLevel > 2 && await isDeviceRecord(db, { id })) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
     await db.query(`DELETE FROM attendance_breaks WHERE id = $1 AND attendance_id = $2`, [breakId, id])
 
     await db.query(

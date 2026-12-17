@@ -86,13 +86,23 @@ test('punches from the device are saved to attendance as they arrive', async () 
     assert.equal(reason('A'), undefined)
 })
 
-test('device times can be changed only by a Super Admin', async () => {
+test('device times can be changed only by a Super Admin; other actions stay open to Admins', async () => {
     const a = await row('A')
-    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { notes: 'x' })).status, 403)
-    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { status: 'leave', clock_in: null, clock_out: null })).status, 403)
+    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { clock_in: at('08:00:00') })).status, 403)
+    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { clock_out: at('20:00:00') })).status, 403)
+    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { clock_out: null })).status, 403)
     assert.equal((await api('wadmin', '/api/attendance', 'POST', { employee_id: people.A, date: TODAY, status: 'absent' })).status, 403)
-    assert.equal((await api('wadmin', `/api/attendance/${a.id}/breaks`, 'POST', {})).status, 403)
-    assert.deepEqual(short(await row('A')).slice(1, 3), ['09:02:00', '18:20:00'])
+    // the Edit form sends the same times back with a note: allowed, times stay from the device
+    assert.equal((await api('wadmin', `/api/attendance/${a.id}`, 'PATCH', { clock_in: at('09:02:00'), clock_out: at('18:20:00'), notes: 'x' })).status, 200)
+    assert.equal((await api('wadmin', `/api/attendance/${a.id}/breaks`, 'POST', {})).status, 201)
+    assert.deepEqual(short(await row('A')), ['present', '09:02:00', '18:20:00', 'device', 'device'])
+    // Clock Out on a device check-in with no check-out yet: allowed
+    const c = await row('C')
+    assert.equal((await api('wadmin', `/api/attendance/${c.id}`, 'PATCH', { clock_out: at('17:45:00') })).status, 200)
+    assert.deepEqual(short(await row('C')), ['late', '09:40:00', '17:45:00', 'device', null])
+    // Leave: allowed
+    assert.equal((await api('wadmin', `/api/attendance/${c.id}`, 'PATCH', { status: 'leave', notes: 'Sick', clock_in: null, clock_out: null })).status, 200)
+    assert.deepEqual(short(await row('C')), ['leave', null, null, null, null])
     // not a device record: an Admin can still change it
     assert.equal((await api('wadmin', `/api/attendance/${(await row('E')).id}`, 'PATCH', { notes: 'ok' })).status, 200)
     // a Super Admin can; the time becomes a manual time and the device leaves it alone
