@@ -6,6 +6,7 @@ import { UPLOAD_ROOT } from '@/lib/localStorage'
 const MIME_TYPES: Record<string, string> = {
     '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
     '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
     '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv',
 }
 

@@ -423,7 +423,8 @@ model employees {
   income                                                                 income[]
   leave_records_leave_records_approved_byToemployees                     leave_records[]           @relation("leave_records_approved_byToemployees")
   leave_records_leave_records_employee_idToemployees                     leave_records[]           @relation("leave_records_employee_idToemployees")
-  memories                                                               memories[]
+  memories                                                               memories[]                @relation("memories_uploaded_byToemployees")
+  memories_memories_created_byToemployees                                memories[]                @relation("memories_created_byToemployees")
   customer_reviews                                                       customer_reviews[]
   customer_review_categories                                             customer_review_categories[]
   notice_reads                                                           notice_reads[]
@@ -709,10 +710,14 @@ model memories {
   id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   title       String?
   description String?
-  image_url   String
+  image_url   String?
   uploaded_by String?    @db.Uuid
   created_at  DateTime?  @default(now()) @db.Timestamptz(6)
-  employees   employees? @relation(fields: [uploaded_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  memory_date DateTime   @default(dbgenerated("CURRENT_DATE")) @db.Date
+  images      String[]   @default([])
+  created_by  String?    @db.Uuid
+  employees   employees? @relation("memories_uploaded_byToemployees", fields: [uploaded_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  creator     employees? @relation("memories_created_byToemployees", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
 }
 
 model customer_review_categories {

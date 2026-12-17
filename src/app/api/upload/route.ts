@@ -18,15 +18,22 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
-    // Validate file type
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-    if (!allowedTypes.includes(file.type)) {
-        return NextResponse.json({ error: 'Only JPEG, PNG, WebP, and GIF images are allowed' }, { status: 400 })
+    // Memories photos and videos (used when cloud storage is not set up): videos allowed, up to 50MB
+    const isGallery = bucket === 'memories' && folder === 'gallery'
+    const GALLERY_TYPES: Record<string, string> = {
+        'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
+        'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
     }
 
-    // Max 2MB
-    if (file.size > 2 * 1024 * 1024) {
-        return NextResponse.json({ error: 'File size must be under 2MB' }, { status: 400 })
+    // Validate file type
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+    if (isGallery ? !GALLERY_TYPES[file.type] : !allowedTypes.includes(file.type)) {
+        return NextResponse.json({ error: isGallery ? 'Only images and MP4, WebM or MOV videos are allowed' : 'Only JPEG, PNG, WebP, and GIF images are allowed' }, { status: 400 })
+    }
+
+    // Max 2MB (50MB for Memories)
+    if (file.size > (isGallery ? 50 : 2) * 1024 * 1024) {
+        return NextResponse.json({ error: isGallery ? 'File size must be under 50MB' : 'File size must be under 2MB' }, { status: 400 })
     }
 
     // Only allow known bucket names to prevent arbitrary directory creation
@@ -42,7 +49,7 @@ export async function POST(request: Request) {
 
     // Sanitize folder to prevent path traversal / arbitrary key prefixes (strip slashes, dots, etc.)
     const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '')
-    const ext = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 5) || 'jpg'
+    const ext = isGallery ? GALLERY_TYPES[file.type] : ((file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 5) || 'jpg')
     const fileName = `${safeFolder ? safeFolder + '/' : ''}${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
 
     const arrayBuffer = await file.arrayBuffer()

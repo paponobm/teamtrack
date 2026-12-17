@@ -1,5 +1,25 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
+import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3'
+import { deleteUploadedFile } from '@/lib/localStorage'
+
+// Remove a memory's photo/video file: from this server's uploads folder, or from R2 when it is set up.
+// Only files of Memories are touched (uploads/memories/gallery/... or R2 memories/...).
+async function deleteMemoryFile(url: string) {
+    const localBase = (process.env.NEXT_PUBLIC_UPLOADS_URL || '/uploads').replace(/\/$/, '')
+    const local = url.startsWith(`${localBase}/memories/gallery/`) ? url.slice(`${localBase}/memories/`.length) : null
+    if (local) return deleteUploadedFile('memories', decodeURIComponent(local.split('?')[0]))
+
+    const r2Base = (process.env.NEXT_PUBLIC_R2_PUBLIC_URL || '').replace(/\/$/, '')
+    const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME } = process.env
+    if (!r2Base || !url.startsWith(`${r2Base}/memories/`) || !R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME) return
+    const client = new S3Client({
+        region: 'auto',
+        endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+        credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
+    })
+    await client.send(new DeleteObjectCommand({ Bucket: R2_BUCKET_NAME, Key: url.slice(r2Base.length + 1).split('?')[0] }))
+}
 
 // GET /api/memories
 export async function GET() {
@@ -42,7 +62,14 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id')
     if (!id) return NextResponse.json({ error: 'Memory ID required' }, { status: 400 })
 
-    await auth.db.query(`DELETE FROM memories WHERE id = $1`, [id])
+    const { rows: [deleted] } = await auth.db.query(`DELETE FROM memories WHERE id = $1 RETURNING images`, [id])
+
+    // Also remove its photos and videos (kept if another memory still uses the same file)
+    for (const url of (deleted?.images as string[] | null) || []) {
+        const { rows: [inUse] } = await auth.db.query(`SELECT 1 FROM memories WHERE $1 = ANY(images) LIMIT 1`, [url])
+        if (inUse) continue
+        await deleteMemoryFile(url).catch(err => console.error('Memory file delete failed:', err instanceof Error ? err.message : err))
+    }
 
     return NextResponse.json({ message: 'Memory deleted' })
 }

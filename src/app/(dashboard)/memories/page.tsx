@@ -357,8 +357,20 @@ export default function MemoriesPage() {
                                                             headers: { 'Content-Type': 'application/json' },
                                                             body: JSON.stringify({ filename: file.name, contentType: file.type, size: file.size })
                                                         })
-                                                        if (!res.ok) { failed.push(file.name); continue }
-                                                        const data = await res.json()
+                                                        const data = await res.json().catch(() => ({}))
+                                                        if (data.local) {
+                                                            // Cloud storage not set up: save the file on this server
+                                                            const fd = new FormData()
+                                                            fd.append('file', file)
+                                                            fd.append('bucket', 'memories')
+                                                            fd.append('folder', 'gallery')
+                                                            const up = await fetch('/api/upload', { method: 'POST', body: fd })
+                                                            const saved = await up.json().catch(() => ({}))
+                                                            if (up.ok && saved.url) newUrls.push(saved.url)
+                                                            else failed.push(saved.error ? `${file.name} (${saved.error})` : file.name)
+                                                            continue
+                                                        }
+                                                        if (!res.ok) { failed.push(data.error ? `${file.name} (${data.error})` : file.name); continue }
                                                         if (data.presignedUrl && data.publicUrl) {
                                                             // 2. Upload file directly to R2 using Presigned URL
                                                             const putRes = await fetch(data.presignedUrl, {

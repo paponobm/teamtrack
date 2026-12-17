@@ -16,6 +16,11 @@ export async function POST(request: Request) {
     const auth = await requireAuth(0) // Any employee
     if (!isAuthed(auth)) return auth
 
+    // Without R2 keys in .env the page saves the file on this server instead (/api/upload).
+    if (!process.env.R2_ACCOUNT_ID || !process.env.R2_ACCESS_KEY_ID || !process.env.R2_SECRET_ACCESS_KEY || !process.env.R2_BUCKET_NAME) {
+        return NextResponse.json({ error: 'Cloud storage is not set up', local: true }, { status: 503 })
+    }
+
     try {
         const { filename, contentType, size } = await request.json()
 
