@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useToast } from '@/lib/ToastContext'
-import { IconSearch, IconChevronRight } from '@/components/icons/Icons'
+import { IconSearch, IconChevronRight, IconTrash } from '@/components/icons/Icons'
 
 interface EmployeeOption {
     id: string
@@ -15,6 +15,7 @@ interface EmployeeOption {
 }
 
 interface AccessRow { id: string; viewer_id: string; target_id: string }
+interface WhatsAppContact { id: string; name: string; phone: string }
 
 function getAvatarColor(name: string) {
     const colors = ['#2563EB', '#1D4ED8', '#1E40AF', '#3B82F6', '#60A5FA', '#1E3A5F', '#172554', '#93C5FD']
@@ -215,6 +216,80 @@ export default function ReportAccessManager() {
                     })}
                 </div>
             )}
+
+            <WhatsAppContacts />
         </motion.div>
+    )
+}
+
+// Who a Daily Work Report can be sent to on WhatsApp (the "Send on WhatsApp" menu in a report).
+function WhatsAppContacts() {
+    const { success: toastSuccess, error: toastError } = useToast()
+    const [contacts, setContacts] = useState<WhatsAppContact[]>([])
+    const [name, setName] = useState('')
+    const [phone, setPhone] = useState('')
+    const [saving, setSaving] = useState(false)
+
+    useEffect(() => {
+        fetch('/api/work-report-contacts').then(r => r.ok ? r.json() : []).then(rows => { if (Array.isArray(rows)) setContacts(rows) }).catch(() => {})
+    }, [])
+
+    const addContact = async (e: React.FormEvent) => {
+        e.preventDefault()
+        setSaving(true)
+        try {
+            const res = await fetch('/api/work-report-contacts', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, phone }),
+            })
+            const data = await res.json().catch(() => ({}))
+            if (res.ok) {
+                setContacts(prev => [...prev, data])
+                setName(''); setPhone('')
+                toastSuccess('WhatsApp contact added')
+            } else toastError(data.error || 'Failed to add contact')
+        } finally {
+            setSaving(false)
+        }
+    }
+
+    const removeContact = async (contact: WhatsAppContact) => {
+        if (!confirm(`Remove ${contact.name}?`)) return
+        const res = await fetch(`/api/work-report-contacts?id=${contact.id}`, { method: 'DELETE' })
+        if (res.ok) {
+            setContacts(prev => prev.filter(c => c.id !== contact.id))
+            toastSuccess('WhatsApp contact removed')
+        } else toastError('Failed to remove contact')
+    }
+
+    return (
+        <div style={{ marginTop: '28px' }}>
+            <h2 style={{ fontSize: '1.125rem', fontWeight: 700, margin: 0 }}>Send Report on WhatsApp — Contacts</h2>
+            <p style={{ fontSize: '0.875rem', color: 'var(--color-text-tertiary)', margin: '4px 0 16px', maxWidth: '640px' }}>
+                These names appear in the &quot;Send on WhatsApp&quot; menu of a Daily Work Report. Choosing one opens WhatsApp to that number with the report title and the numbered report.
+            </p>
+            <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+                {contacts.length === 0 ? (
+                    <div style={{ fontSize: '0.875rem', color: 'var(--color-text-tertiary)', padding: '16px', textAlign: 'center' }}>No contacts yet.</div>
+                ) : contacts.map((c, i) => (
+                    <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 16px', borderBottom: i < contacts.length - 1 ? '1px solid var(--color-border-light)' : 'none' }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>{c.name}</div>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>{c.phone.startsWith('880') ? c.phone.slice(2) : c.phone}</div>
+                        </div>
+                        <button className="btn btn-ghost btn-sm" title="Remove" onClick={() => removeContact(c)} style={{ color: '#DC2626' }}>
+                            <IconTrash size={15} color="#DC2626" />
+                        </button>
+                    </div>
+                ))}
+                <form onSubmit={addContact} style={{ display: 'flex', gap: '8px', padding: '12px 16px', borderTop: '1px solid var(--color-border-light)', flexWrap: 'wrap' }}>
+                    <input className="form-input" type="text" placeholder="Name, e.g. CEO or Manager (Masud)" value={name} onChange={e => setName(e.target.value)} required maxLength={80}
+                        style={{ flex: '1 1 200px', height: '36px', fontSize: '0.8125rem' }} />
+                    <input className="form-input" type="tel" inputMode="numeric" pattern="01[0-9]{9}" maxLength={11} title="11-digit number starting with 01"
+                        placeholder="WhatsApp number, e.g. 01712345678" value={phone} onChange={e => { const d = e.target.value.replace(/\D/g, ''); setPhone((d.startsWith('8801') ? d.slice(2) : d).slice(0, 11)) }} required
+                        style={{ flex: '1 1 200px', height: '36px', fontSize: '0.8125rem' }} />
+                    <button className="btn btn-primary btn-sm" type="submit" disabled={saving}>{saving ? 'Adding...' : 'Add'}</button>
+                </form>
+            </div>
+        </div>
     )
 }

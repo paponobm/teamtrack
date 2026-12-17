@@ -46,6 +46,20 @@ function getAvatarColor(name: string) {
     return colors[(name || '?').charCodeAt(0) % colors.length]
 }
 
+// WhatsApp message for a report: the title, then each line of the report numbered (lines already numbered keep their number).
+function whatsappText(report: WorkReportEntry) {
+    let n = 0
+    const lines = (report.description || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+        const own = l.match(/^(\d+)[.)]\s*/)
+        if (own) { n = Number(own[1]); return l }
+        n += 1
+        return `${n}. ${l}`
+    })
+    const head = [`*${report.project}*`, `Date: ${report.date}`]
+    if (report.employee?.name) head.push(`By: ${report.employee.name}`)
+    return [...head, '', ...lines].join('\n')
+}
+
 function formatSubmittedAt(ts: string) {
     return new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
@@ -125,6 +139,12 @@ export default function DailyWorkReport() {
     const [form, setForm] = useState(emptyReportForm)
     const [saving, setSaving] = useState(false)
     const [viewingReport, setViewingReport] = useState<WorkReportEntry | null>(null)
+    // WhatsApp contacts (managed in Tasks → Report Access) for the report window's "Send on WhatsApp" menu
+    const [whatsappContacts, setWhatsappContacts] = useState<{ id: string; name: string; phone: string }[]>([])
+    useEffect(() => {
+        if (!viewingReport) return
+        fetch('/api/work-report-contacts').then(r => r.ok ? r.json() : []).then(rows => { if (Array.isArray(rows)) setWhatsappContacts(rows) }).catch(() => {})
+    }, [viewingReport])
     const [verifyNote, setVerifyNote] = useState('')
 
     // Work Description on the Create form: numbered rows, same pattern as the Task
@@ -855,6 +875,17 @@ export default function DailyWorkReport() {
                                     )}
                                 </div>
                                 <div style={{ display: 'flex', gap: '8px' }}>
+                                    {whatsappContacts.length > 0 && (
+                                        <select className="form-input" value="" aria-label="Send on WhatsApp"
+                                            onChange={e => {
+                                                const contact = whatsappContacts.find(c => c.id === e.target.value)
+                                                if (contact) window.open(`https://wa.me/${contact.phone}?text=${encodeURIComponent(whatsappText(viewingReport))}`, '_blank', 'noopener,noreferrer')
+                                            }}
+                                            style={{ height: '32px', fontSize: '0.8125rem', padding: '0 8px', width: 'auto', color: '#16A34A', borderColor: 'rgba(22,163,74,0.35)', fontWeight: 600 }}>
+                                            <option value="">Send on WhatsApp</option>
+                                            {whatsappContacts.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                        </select>
+                                    )}
                                     <button className="btn btn-secondary btn-sm" onClick={() => setViewingReport(null)}>Close</button>
                                     {canEdit(viewingReport) && (
                                         <button className="btn btn-primary btn-sm" onClick={() => openEditModal(viewingReport)}>Edit</button>
