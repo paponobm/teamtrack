@@ -82,7 +82,7 @@ test('shows what would happen to each day', async () => {
     assert.deepEqual([of('2').action, of('2').proposed.status, of('2').current.status], ['update', 'late', 'absent'])
     assert.deepEqual([of('3').action, of('3').reasons[0]], ['review', 'On leave that day: the leave is kept'])
     assert.equal(of('4').action, 'skip')
-    assert.match(of('5').reasons[0], /No duty schedule/)
+    assert.deepEqual([of('5').action, of('5').proposed, of('5').reasons], ['create', { status: 'present', clock_in: '09:00:00', clock_out: '17:00:00' }, ['No attendance yet']])
     assert.match(of('6').reasons[0], /next day/)
     assert.match(of('99').reasons[0], /not linked/)
     const after = days.find(d => d.date === NEXT && d.device_user_id === '6')

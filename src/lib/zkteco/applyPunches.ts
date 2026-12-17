@@ -45,10 +45,12 @@ export async function applyDevicePunches(db: Pool, from: string, to: string, emp
                 if (write.status) set('status', write.status)
                 if (write.clock_in) { set('clock_in', at(write.clock_in)); sets.push(`clock_in_source = 'device'`) }
                 if (write.clock_out) { set('clock_out', at(write.clock_out)); sets.push(`clock_out_source = 'device'`) }
-                // Not if an admin changed it in the meantime.
+                // Not if an admin changed it in the meantime, except the check-out when it is missing or from the device.
+                values.push(!write.status && !write.clock_in && !!write.clock_out)
                 const res = await client.query(
                     `UPDATE attendance SET ${sets.join(', ')} WHERE id = $1 AND status IS DISTINCT FROM 'leave'
-                       AND NOT EXISTS (SELECT 1 FROM audit_log g WHERE g.module = 'attendance' AND g.action = 'update' AND g.target_id = attendance.id)`,
+                       AND (NOT EXISTS (SELECT 1 FROM audit_log g WHERE g.module = 'attendance' AND g.action = 'update' AND g.target_id = attendance.id)
+                            OR ($${values.length}::boolean AND (attendance.clock_out IS NULL OR attendance.clock_out_source = 'device')))`,
                     values
                 )
                 written += res.rowCount ?? 0

@@ -58,8 +58,9 @@ test('one punch is a check-in only; any later punch is the check-out', () => {
     assert.equal(plan(DAY, ['09:00:00', '09:00:05']).proposed.clock_out, '09:00:05')
     assert.equal(plan(DAY, ['09:00:00', '09:00:05', '09:29:59']).proposed.clock_out, '09:29:59')
     assert.match(plan(DAY, ['09:00:00'], { today: '2026-12-15' }).reasons.join(), /No check-out/)
-    assert.equal(plan(NIGHT, ['23:50:00']).action, 'review') // forgotten check-in
-    assert.equal(plan(DAY, ['17:00:00', '17:45:00']).action, 'review')
+    // no check-in yet: the first punch is the check-in, even near the end of duty
+    assert.deepEqual(result(plan(NIGHT, ['23:50:00'])), ['create', 'late', '23:50:00', null])
+    assert.deepEqual(result(plan(DAY, ['17:00:00', '17:45:00'])), ['create', 'late', '17:00:00', '17:45:00'])
 })
 
 test('order and repeats do not change the result', () => {
@@ -67,10 +68,19 @@ test('order and repeats do not change the result', () => {
     assert.deepEqual(plan(NIGHT, ['23:50:00', '09:00:00', '13:00:00', '09:00:00']), expected)
 })
 
-test('no 9-to-5 default: a missing or impossible schedule goes to review', () => {
-    for (const duty of [null, ['09:00:00'], ['12:24:00', '12:24:00'], ['22:00:00', '06:00:00']]) {
-        assert.deepEqual([plan(duty, ['09:00:00', '17:00:00']).action, plan(duty, ['09:00:00', '17:00:00']).proposed], ['review', null])
+test('check-in and check-out never depend on the duty times; a missing schedule is only a note', () => {
+    // without a duty start: present
+    assert.deepEqual(result(plan(null, ['11:00:00', '17:00:00'])), ['create', 'present', '11:00:00', '17:00:00'])
+    assert.match(plan(null, ['11:00:00']).reasons.join(), /No duty start/)
+    // an impossible end (e.g. 05:30 saved instead of 17:30): late still comes from the start
+    for (const duty of [['09:00:00'], ['12:24:00', '12:24:00'], ['09:00:00', '05:30:00']]) {
+        assert.deepEqual(result(plan(duty, ['09:00:00', '17:40:00'])).slice(0, 4), ['create', 'present', '09:00:00', '17:40:00'])
     }
+    assert.equal(plan(['09:00:00', '05:30:00'], ['10:00:00']).proposed.status, 'late')
+    // duty ends 17:30, punch at 17:40: the check-out
+    assert.deepEqual(result(plan(['09:00:00', '17:30:00'], ['09:05:00', '17:40:00'])), ['create', 'present', '09:05:00', '17:40:00'])
+    // no check-in yet: the first punch is the check-in, however late
+    assert.deepEqual(result(plan(['09:00:00', '17:30:00'], ['17:40:00'])), ['create', 'late', '17:40:00', null])
 })
 
 test('existing attendance: automatic absent is replaced, anything from a person is kept', () => {
@@ -124,7 +134,13 @@ test('device writes: new day, automatic absent, its own record and a check-in ma
     assert.equal(w(day(['17:30:00']), saved({ clock_in: '09:03:00', clock_out: '17:00:00' })).write, null) // their own check-out stays
     // never written
     assert.match(w(day(['09:02:00', '18:00:00']), saved({ status: 'leave' })).reason, /leave/)
-    assert.match(w(day(['09:02:00', '18:00:00']), saved({ clock_in: '09:30:00', edited: true })).reason, /admin/)
+    // changed by an admin: kept, but a missing check-out is still filled in
+    assert.deepEqual(w(day(['09:02:00', '18:00:00']), saved({ clock_in: '09:30:00', edited: true })).write, { kind: 'update', clock_out: '18:00:00' })
+    assert.deepEqual(w(day(['09:02:00', '17:40:00']), saved({ clock_in: '09:02:00', clock_in_source: 'device', edited: true })).write, { kind: 'update', clock_out: '17:40:00' })
+    assert.match(w(day(['09:02:00', '18:00:00']), saved({ clock_in: '09:30:00', clock_out: '17:00:00', edited: true })).reason, /admin/)
+    assert.match(w(day(['09:02:00', '18:00:00']), saved({ status: 'absent', edited: true })).reason, /admin/)
+    // website check-in, no schedule: the punch is still the check-out
+    assert.deepEqual(w(day(['17:40:00'], { employee: { is_active: true, joining_date: null, termination_date: null, duty_start: null, duty_end: null } }), web).write, { kind: 'update', clock_out: '17:40:00' })
     assert.match(w(day(['09:02:00', '18:00:00']), saved({ status: 'absent', has_notes: true })).reason, /person/)
     assert.match(w(day(['09:02:00', '18:00:00'], { salaryPaid: true }), null).reason, /paid/)
     assert.match(w(day(['09:02:00'], { approvedLeave: true }), null).reason, /leave/)

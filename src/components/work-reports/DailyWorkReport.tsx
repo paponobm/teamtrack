@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { usePermissions } from '@/lib/PermissionsContext'
+import { renderReportImage } from './reportImage'
 import { useToast } from '@/lib/ToastContext'
 import { getLocalDateString, getWeekRange, getMonthRange } from '@/lib/dateRange'
 import { IconChevronLeft, IconChevronRight, IconSearch, IconX, IconDownload, IconPlus, IconEdit, IconTrash, IconStar } from '@/components/icons/Icons'
@@ -145,6 +146,53 @@ export default function DailyWorkReport() {
         if (!viewingReport) return
         fetch('/api/work-report-contacts').then(r => r.ok ? r.json() : []).then(rows => { if (Array.isArray(rows)) setWhatsappContacts(rows) }).catch(() => {})
     }, [viewingReport])
+    // Screenshot of the report, made when the report opens so sending is instant
+    const [renderedImage, setRenderedImage] = useState<{ id: string; blob: Blob | null } | null>(null)
+    const reportImage = renderedImage && renderedImage.id === viewingReport?.id ? renderedImage.blob : null
+    useEffect(() => {
+        if (!viewingReport) return
+        let live = true
+        renderReportImage({
+            name: viewingReport.employee?.name || '',
+            department: viewingReport.employee?.department || null,
+            avatarUrl: viewingReport.employee?.avatar_url || null,
+            date: viewingReport.date,
+            description: viewingReport.description || '',
+        }).then(blob => { if (live) setRenderedImage({ id: viewingReport.id, blob }) }).catch(() => {})
+        return () => { live = false }
+    }, [viewingReport])
+
+    // Sends the screenshot only (no text). A WhatsApp link cannot attach a picture by itself, so:
+    // Phone: share sheet with the screenshot (pick WhatsApp, then the person).
+    // Computer: copy the screenshot, open the chat with that number in WhatsApp Web (same tab each
+    // time) with an empty message box — press Ctrl+V there and send.
+    // If the screenshot is not available, the report text is filled in instead.
+    const sendOnWhatsapp = async (report: WorkReportEntry, phone: string) => {
+        const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+        const openChat = (text?: string) => {
+            const q = text ? `&text=${encodeURIComponent(text)}` : ''
+            if (isPhone) window.location.href = `https://wa.me/${phone}${text ? `?text=${encodeURIComponent(text)}` : ''}`
+            else window.open(`https://web.whatsapp.com/send?phone=${phone}${q}`, 'teamtrack-whatsapp')
+        }
+        if (!reportImage) { openChat(whatsappText(report)); return }
+
+        const file = new File([reportImage], `work-report-${report.date}.png`, { type: 'image/png' })
+        if (isPhone && navigator.canShare?.({ files: [file] })) {
+            try { await navigator.share({ files: [file] }); return } catch { /* cancelled: fall through to the chat */ }
+        }
+        let copied = false
+        try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': reportImage })])
+            copied = true
+        } catch { /* clipboard not allowed */ }
+        if (copied) {
+            openChat()
+            toast.success('Screenshot copied — in the WhatsApp chat press Ctrl+V, then Send')
+        } else {
+            openChat(whatsappText(report))
+            toast.error('Could not copy the screenshot; the report text is in the chat instead')
+        }
+    }
     const [verifyNote, setVerifyNote] = useState('')
 
     // Work Description on the Create form: numbered rows, same pattern as the Task
@@ -879,7 +927,7 @@ export default function DailyWorkReport() {
                                         <select className="form-input" value="" aria-label="Send on WhatsApp"
                                             onChange={e => {
                                                 const contact = whatsappContacts.find(c => c.id === e.target.value)
-                                                if (contact) window.open(`https://wa.me/${contact.phone}?text=${encodeURIComponent(whatsappText(viewingReport))}`, '_blank', 'noopener,noreferrer')
+                                                if (contact) sendOnWhatsapp(viewingReport, contact.phone)
                                             }}
                                             style={{ height: '32px', fontSize: '0.8125rem', padding: '0 8px', width: 'auto', color: '#16A34A', borderColor: 'rgba(22,163,74,0.35)', fontWeight: 600 }}>
                                             <option value="">Send on WhatsApp</option>

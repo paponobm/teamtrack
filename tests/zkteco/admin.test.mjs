@@ -23,7 +23,8 @@ const call = async (who, method, path, body) => {
     const r = await fetch(`${BASE}/api/biometric/${path}`, { method, headers: { ...(who ? { cookie: person[who].cookie } : {}), 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
     return { status: r.status, data: await r.json().catch(() => null) }
 }
-const existing = async () => (await db.query(`SELECT (SELECT json_agg(t ORDER BY id) FROM attendance t) a, (SELECT json_agg(t ORDER BY id) FROM employees t) e,
+// Linking a device user saves their recent punches to attendance (by design), so this test's own people are left out.
+const existing = async () => (await db.query(`SELECT (SELECT json_agg(t ORDER BY id) FROM attendance t WHERE t.employee_id NOT IN (SELECT id FROM employees WHERE employee_id LIKE 'ZK-%')) a, (SELECT json_agg(t ORDER BY id) FROM employees t) e,
     (SELECT json_agg(t ORDER BY id) FROM leave_records t) l, (SELECT json_agg(t ORDER BY id) FROM salary_entries t) s`)).rows[0]
 const punch = (device, user, time) => db.query(`INSERT INTO biometric_punches (device_id, device_user_id, punched_at, raw_line) VALUES ($1, $2, $3, 'test')`, [device, user, `${time}+06:00`])
 

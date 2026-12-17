@@ -2,7 +2,8 @@
 // no imports, nothing is written. Used by the read-only preview (Attendance → Device Punches).
 //
 // Every shift starts and ends on the same calendar day (Bangladesh time), and each employee has their
-// own duty times. There is no default schedule: without one, the day goes to manual review.
+// own duty times. Duty times only decide Present or Late: the first punch is always the check-in and any
+// later punch the check-out, whatever the schedule. Without a duty start the day counts as Present.
 
 /** Same 15-minute grace as web clock-in (src/app/api/attendance/me/route.ts). */
 export const LATE_GRACE_SECONDS = 15 * 60
@@ -26,7 +27,7 @@ export interface DayInput {
         is_active: boolean; joining_date: string | null; termination_date: string | null
         duty_start: string | null; duty_end: string | null
     } | null
-    /** A person deleted this day's record, so the first punch after that is the check-in, however late it is. */
+    /** A person deleted this day's record; only punches after that are given (the first one is the check-in). */
     restarted?: boolean
     approvedLeave: boolean
     /** This month's salary is marked Paid. A partial payment doesn't count: payroll keeps that month open. */
@@ -70,8 +71,10 @@ export function planDay(day: DayInput): DayPlan {
     if (employee.termination_date ? date > employee.termination_date : !employee.is_active) review.push('Employee is no longer active')
 
     const { duty_start: start, duty_end: end } = employee
-    if (!start || !end) review.push('No duty schedule is set for this employee')
-    else if (seconds(end) <= seconds(start)) review.push('Duty end is not after duty start: check the schedule')
+    // Only a note: check-in and check-out never depend on the duty times.
+    const scheduleNotes: string[] = []
+    if (!start) scheduleNotes.push('No duty start is set: counted as present')
+    else if (!end || seconds(end) <= seconds(start)) scheduleNotes.push('Duty end is not after duty start: check the schedule')
 
     const all = [...new Set(day.punches)].sort()
     const usable = all.filter(t => !isAfterMidnight(t, start))
@@ -79,19 +82,17 @@ export function planDay(day: DayInput): DayPlan {
     if (day.punchedAfterMidnightNextDay) review.push('Punched after midnight the next day: the check-out here may be incomplete')
 
     let proposed: DayPlan['proposed'] = null
-    if (usable.length > 0 && start && end && seconds(end) > seconds(start)) {
+    if (usable.length > 0) {
         const first = usable[0], last = usable[usable.length - 1]
         proposed = {
-            status: seconds(first) - seconds(start) > LATE_GRACE_SECONDS ? 'late' : 'present',
+            status: start && seconds(first) - seconds(start) > LATE_GRACE_SECONDS ? 'late' : 'present',
             clock_in: first,
             clock_out: seconds(last) - seconds(first) >= MIN_CHECKOUT_GAP_SECONDS ? last : null,
         }
-        // Nearer to duty end than to duty start: more likely a check-out whose check-in was forgotten.
-        if (!day.restarted && seconds(first) - seconds(start) > seconds(end) - seconds(first)) review.push('First punch is closer to duty end: the check-in may be missing')
     }
 
-    const notes = proposed && !proposed.clock_out
-        ? [date < today ? 'No check-out: someone must enter it' : 'Check-in only so far'] : []
+    const notes = [...(proposed && !proposed.clock_out
+        ? [date < today ? 'No check-out: someone must enter it' : 'Check-in only so far'] : []), ...scheduleNotes]
 
     // Nothing to do when attendance already says the same. Manual edits have no seconds, so compare minutes.
     const minute = (t: string | null) => (t ? `${date} ${t}`.slice(0, 16) : null)
@@ -144,12 +145,12 @@ export type DeviceWrite =
 export function planDeviceWrite(day: DayInput, saved: SavedDay | null): { write: DeviceWrite | null; reason: string | null } {
     const none = (reason: string | null) => ({ write: null, reason })
     if (saved?.status === 'leave' || (!saved && day.approvedLeave)) return none('On leave that day: the leave is kept')
-    if (saved?.edited) return none('Changed by an admin: it is kept')
+    // A record an admin changed is kept, except its check-out: still filled in (and moved) by later punches unless a person entered it.
+    if (saved?.edited && (!saved.clock_in || (saved.clock_out && saved.clock_out_source !== 'device'))) return none('Changed by an admin: it is kept')
 
     const fromDevice = saved?.clock_in_source === 'device'
-    const otherCheckIn = saved?.clock_in && !fromDevice ? saved.clock_in : null
-    // With a check-in from elsewhere, any device punch may be the check-out, so the "check-in may be missing" check is skipped.
-    const plan = planDay({ ...day, attendance: null, restarted: day.restarted || !!otherCheckIn })
+    const otherCheckIn = saved?.clock_in && (!fromDevice || saved.edited) ? saved.clock_in : null
+    const plan = planDay({ ...day, attendance: null })
     if (plan.action !== 'create' || !plan.proposed) return none(plan.reasons[0] ?? null)
     const p = plan.proposed
 

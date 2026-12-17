@@ -81,9 +81,14 @@ test('punches from the device are saved to attendance as they arrive', async () 
     const daily = await (await api('wadmin', `/api/biometric/daily?date=${TODAY}`)).json()
     const reason = n => daily.notShown.find(x => x.name === `Person ${n}`)?.reason
     assert.match(reason('D'), /leave/)
-    assert.match(reason('E'), /admin/)
     assert.match(reason('F'), /paid/)
     assert.equal(reason('A'), undefined)
+
+    // changed by an admin with no check-out yet: a later punch is still the check-out (duty ends 18:00, punch 18:10)
+    await upload([[id('E'), '18:10:00']])
+    assert.deepEqual(short(await row('E')), ['present', '09:30:00', '18:10:00', null, 'device'])
+    await upload([[id('E'), '18:30:00']])
+    assert.deepEqual(short(await row('E')).slice(1, 3), ['09:30:00', '18:30:00'])                    // a later punch moves it
 })
 
 test('device times can be changed only by a Super Admin; other actions stay open to Admins', async () => {
