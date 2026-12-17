@@ -6,8 +6,8 @@
 
 /** Same 15-minute grace as web clock-in (src/app/api/attendance/me/route.ts). */
 export const LATE_GRACE_SECONDS = 15 * 60
-/** A later punch counts as check-out only after this long; sooner is treated as a repeated scan. */
-export const MIN_CHECKOUT_GAP_SECONDS = 30 * 60
+/** Any punch after the check-in counts as the check-out (no minimum gap). */
+export const MIN_CHECKOUT_GAP_SECONDS = 1
 /** Older punches need a person to look at them. */
 export const MAX_AGE_DAYS = 3
 
@@ -116,4 +116,60 @@ export function planDay(day: DayInput): DayPlan {
     return attendance
         ? { action: 'update', proposed, reasons: ['Replaces the automatic absent', ...notes] }
         : { action: 'create', proposed, reasons: ['No attendance yet', ...notes] }
+}
+
+/** The saved attendance row for that day, as the device writer sees it. Times are HH:MM:SS on that day. */
+export interface SavedDay {
+    status: string | null
+    clock_in: string | null
+    clock_out: string | null
+    clock_in_source: string | null
+    clock_out_source: string | null
+    /** An admin changed its times or status (Edit, Clock Out, Leave). Clocking in on the website leaves no entry. */
+    edited: boolean
+    has_notes: boolean
+}
+
+export type DeviceWrite =
+    | { kind: 'insert'; status: 'present' | 'late'; clock_in: string; clock_out: string | null }
+    | { kind: 'update'; status?: 'present' | 'late'; clock_in?: string; clock_out?: string }
+
+/**
+ * What the device saves to attendance for one day. Rules:
+ * - No record, or the automatic absent: first punch is the check-in, the last later punch the check-out.
+ * - A record the device made: kept up to date as more punches arrive.
+ * - Checked in another way (website or an admin): the device only gives the check-out, from a punch after that check-in.
+ * - Leave, a record an admin changed, a paid month and anything planDay() sends to review are never written.
+ */
+export function planDeviceWrite(day: DayInput, saved: SavedDay | null): { write: DeviceWrite | null; reason: string | null } {
+    const none = (reason: string | null) => ({ write: null, reason })
+    if (saved?.status === 'leave' || (!saved && day.approvedLeave)) return none('On leave that day: the leave is kept')
+    if (saved?.edited) return none('Changed by an admin: it is kept')
+
+    const fromDevice = saved?.clock_in_source === 'device'
+    const otherCheckIn = saved?.clock_in && !fromDevice ? saved.clock_in : null
+    // With a check-in from elsewhere, any device punch may be the check-out, so the "check-in may be missing" check is skipped.
+    const plan = planDay({ ...day, attendance: null, restarted: day.restarted || !!otherCheckIn })
+    if (plan.action !== 'create' || !plan.proposed) return none(plan.reasons[0] ?? null)
+    const p = plan.proposed
+
+    if (otherCheckIn) {
+        if (saved!.clock_out && saved!.clock_out_source !== 'device') return none(null)
+        const later = [...new Set(day.punches)].sort().filter(t => !isAfterMidnight(t, day.employee?.duty_start ?? null)
+            && seconds(t) - seconds(otherCheckIn) >= MIN_CHECKOUT_GAP_SECONDS)
+        const out = later[later.length - 1]
+        if (!out || out === saved!.clock_out) return none(null)
+        return { write: { kind: 'update', clock_out: out }, reason: null }
+    }
+
+    if (!saved) return { write: { kind: 'insert', ...p }, reason: null }
+    const automaticAbsent = saved.status === 'absent' && !saved.clock_in && !saved.has_notes
+    if (!fromDevice && !automaticAbsent) return none('Attendance was set by a person: it is kept')
+
+    const update: Extract<DeviceWrite, { kind: 'update' }> = { kind: 'update' }
+    if (saved.status !== p.status) update.status = p.status
+    if (saved.clock_in !== p.clock_in) update.clock_in = p.clock_in
+    // A check-out entered by a person stays.
+    if (p.clock_out && p.clock_out !== saved.clock_out && (!saved.clock_out || saved.clock_out_source === 'device')) update.clock_out = p.clock_out
+    return Object.keys(update).length > 1 ? { write: update, reason: null } : none(null)
 }

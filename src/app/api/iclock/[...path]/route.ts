@@ -1,5 +1,7 @@
 import { timingSafeEqual } from 'crypto'
 import { authorizeDevice, storePunches } from '@/lib/zkteco/ingest'
+import { applyDevicePunchesQuietly } from '@/lib/zkteco/applyPunches'
+import { pool } from '@/lib/db'
 import { noteRefusedDevice, receiverState } from '@/lib/zkteco/config'
 import { DISCARDED_TABLES, isSerial, maskSerial, parseAttlog, setupReply, singleParam } from '@/lib/zkteco/protocol'
 
@@ -62,6 +64,9 @@ async function receiveAttendance(request: Request, serial: string) {
     const result = await storePunches(serial, lines)
     if (result === 'unauthorized') return reply('Forbidden', 403)
     const unreadable = lines.filter(l => l.parseError).length
+    // Saved first, so a problem here never loses a punch; attendance catches up on the next upload or page load.
+    const dates = lines.flatMap(l => (l.punchedAt ? [l.punchedAt.slice(0, 10)] : [])).sort()
+    if (result.added > 0 && dates.length > 0) await applyDevicePunchesQuietly(pool, dates[0], dates[dates.length - 1])
     if (result.added > 0 || unreadable > 0) {
         console.log(`[zkteco] ${maskSerial(serial)}: ${lines.length} lines, ${result.added} new, ${unreadable} unreadable`)
     }

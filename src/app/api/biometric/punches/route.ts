@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server'
 import { requireAuth, isAuthed } from '@/lib/auth'
 
-// GET /api/biometric/punches?month=YYYY-MM - saved device punches, one row per person per day.
-// Read-only: attendance is neither read nor changed. Days and times are Bangladesh time.
+// GET /api/biometric/punches?date=YYYY-MM-DD (one day) or ?month=YYYY-MM - saved device punches, one row per person per day.
+// Read-only. Days and times are Bangladesh time.
 export async function GET(request: Request) {
     const auth = await requireAuth(3) // Admin+, same as the Attendance Report
     if (!isAuthed(auth)) return auth
 
-    const month = new URL(request.url).searchParams.get('month') || ''
-    if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) return NextResponse.json({ error: 'month must be YYYY-MM' }, { status: 400 })
+    const params = new URL(request.url).searchParams
+    const month = params.get('month') || '', date = params.get('date') || ''
+    const isDay = /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date)
+    if (!isDay && !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) return NextResponse.json({ error: 'date must be YYYY-MM-DD or month YYYY-MM' }, { status: 400 })
 
     const from = `($1::date::timestamp AT TIME ZONE 'Asia/Dhaka')`
-    const to = `(($1::date + interval '1 month') AT TIME ZONE 'Asia/Dhaka')`
+    const to = `(($1::date + interval '${isDay ? '1 day' : '1 month'}') AT TIME ZONE 'Asia/Dhaka')`
     const [days, unreadable] = await Promise.all([
         auth.db.query(
             // An employee linked on two devices gets one row; an unlinked user gets a row per device.
@@ -28,10 +30,10 @@ export async function GET(request: Request) {
                    WHERE p.parse_error IS NULL AND p.punched_at >= ${from} AND p.punched_at < ${to}) x
              LEFT JOIN employees e ON e.id = x.employee_id
              GROUP BY x.date, x.person, x.employee_id, e.id
-             ORDER BY x.date DESC, (x.employee_id IS NULL) DESC, e.name, MIN(x.punched_at)`, [`${month}-01`]
+             ORDER BY x.date DESC, (x.employee_id IS NULL) DESC, e.name, MIN(x.punched_at)`, [isDay ? date : `${month}-01`]
         ),
         auth.db.query(
-            `SELECT COUNT(*)::int AS n FROM biometric_punches WHERE parse_error IS NOT NULL AND received_at >= ${from} AND received_at < ${to}`, [`${month}-01`]
+            `SELECT COUNT(*)::int AS n FROM biometric_punches WHERE parse_error IS NOT NULL AND received_at >= ${from} AND received_at < ${to}`, [isDay ? date : `${month}-01`]
         ),
     ])
     return NextResponse.json({ rows: days.rows, unreadable: unreadable.rows[0].n })

@@ -21,6 +21,9 @@ interface AttendanceRecord {
     status: string
     notes: string | null
     breakMs: number
+    /** 'device' when that time was saved from the fingerprint device. */
+    clock_in_source?: string | null
+    clock_out_source?: string | null
     employee: {
         id: string
         name: string
@@ -34,33 +37,17 @@ interface AttendanceRecord {
     }
 }
 
-// Check-in/check-out read from the attendance device (GET /api/biometric/daily). Shown in the list, not saved.
+// Device punches that are not in attendance for this day, with the reason (GET /api/biometric/daily).
 interface DeviceDay {
     date: string
-    shown: { employee_id: string; status: string; clock_in: string; clock_out: string | null; employee: AttendanceRecord['employee'] | null }[]
     notShown: { name: string; punches: string[]; reason: string }[]
 }
 
-// `saved` is the stored attendance row behind a line, or null when the person has only punched on the device.
+// `saved` is the stored record itself; `fromDevice` marks times saved from the fingerprint device.
 type DisplayRow = AttendanceRecord & { saved: AttendanceRecord | null; fromDevice: boolean }
 
-function withDeviceTimes(records: AttendanceRecord[], device: DeviceDay | null): DisplayRow[] {
-    const byEmployee = new Map((device?.shown || []).map(d => [d.employee_id, d]))
-    const rows: DisplayRow[] = records.map(saved => {
-        const d = byEmployee.get(saved.employee_id)
-        byEmployee.delete(saved.employee_id)
-        // Only an automatic absent is replaced. Leave and anything a person entered stays as it is.
-        // When a person entered only the check-out, that check-out is kept and the device gives the check-in.
-        if (!d || saved.status !== 'absent' || saved.clock_in || (saved.notes && !saved.clock_out)) return { ...saved, saved, fromDevice: false }
-        return { ...saved, status: d.status, clock_in: d.clock_in, clock_out: saved.clock_out || d.clock_out, saved, fromDevice: true }
-    })
-    for (const d of byEmployee.values()) {
-        if (d.employee) rows.push({
-            id: `device-${d.employee_id}`, employee_id: d.employee_id, date: device!.date, clock_in: d.clock_in, clock_out: d.clock_out,
-            status: d.status, notes: null, breakMs: 0, employee: d.employee, saved: null, fromDevice: true,
-        })
-    }
-    return rows
+function withDeviceTimes(records: AttendanceRecord[]): DisplayRow[] {
+    return records.map(saved => ({ ...saved, saved, fromDevice: !!(saved.clock_in_source || saved.clock_out_source) }))
 }
 
 interface ActivityLog {
@@ -214,12 +201,14 @@ export default function AttendancePage() {
     // Profile photo zoom
     const [zoomedPhoto, setZoomedPhoto] = useState<{ url: string; name: string } | null>(null)
 
-    const fetchAttendance = useCallback(async () => {
-        setLoading(true)
-        const res = await fetch(`/api/attendance?date=${date}`)
-        const data = await res.json()
-        if (Array.isArray(data)) setRecords(data)
-        setLoading(false)
+    const fetchAttendance = useCallback(async (quiet = false) => {
+        if (!quiet) setLoading(true)
+        try {
+            const res = await fetch(`/api/attendance?date=${date}`)
+            const data = await res.json()
+            if (Array.isArray(data)) setRecords(data)
+        } catch { /* keep what is shown */ }
+        if (!quiet) setLoading(false)
     }, [date])
 
     useEffect(() => { fetchAttendance() }, [fetchAttendance])
@@ -237,7 +226,7 @@ export default function AttendancePage() {
         if (perms.is_super) setIsSuperAdmin(true)
     }, [perms])
 
-    // Device times are read after every attendance load, then quietly again every 3 seconds.
+    // Device punches are saved to attendance as they arrive; the list re-reads quietly every 5 seconds.
     const [device, setDevice] = useState<DeviceDay | null>(null)
     const deviceRequests = useRef(0)
     const fetchDevice = useCallback(() => {
@@ -251,9 +240,15 @@ export default function AttendancePage() {
     }, [date, isAdmin])
     useEffect(() => { fetchDevice() }, [fetchDevice, records])
     // On a slow connection a refresh waits for the one before it.
-    useLiveRefresh(() => { if (activeTab === 'attendance' && deviceRequests.current === 0) fetchDevice() }, 3_000)
+    useLiveRefresh(() => {
+        if (activeTab !== 'attendance' || deviceRequests.current > 0) return
+        deviceRequests.current++
+        fetchAttendance(true).finally(() => { deviceRequests.current-- })
+    }, 5_000)
     const deviceDay = device?.date === date ? device : null
-    const rows = withDeviceTimes(records, deviceDay)
+    const rows = withDeviceTimes(records)
+    // Device times can be changed only by a Super Admin (the server refuses anyone else).
+    const locked = (record: DisplayRow) => record.fromDevice && !isSuperAdmin
 
     const navigateDate = (dir: number) => {
         const d = new Date(date + 'T00:00:00')
@@ -378,8 +373,6 @@ export default function AttendancePage() {
         }
     }
 
-    // The form starts with what the list shows (device times included), but changes are compared with
-    // the saved record, so saving a manual check-out also saves the device check-in and status.
     const openEditModal = (record: DisplayRow) => {
         if (!record.saved) return
         setEditingRecord(record.saved)
@@ -769,8 +762,8 @@ export default function AttendancePage() {
                                         <td style={{ color: 'var(--color-text-secondary)' }}>{record.employee.department?.name || '-'}</td>
                                         <td>
                                             <span style={{ padding: '3px 10px', borderRadius: '6px', fontSize: '0.6875rem', fontWeight: 600, color: sc.color, background: `${sc.color}15` }}>{sc.label}</span>
-                                            {record.fromDevice && <div title="Times read from the attendance device. Not saved to attendance, reports or payroll yet."
-                                                style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>From device</div>}
+                                            {record.fromDevice && <div title="Saved from the fingerprint device. Only a Super Admin can change it."
+                                                style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>{isSuperAdmin ? 'From device' : '🔒 From device'}</div>}
                                         </td>
                                         <td style={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}>
                                             {record.status === 'leave' ? <span style={{ color: 'var(--color-text-tertiary)', fontStyle: 'italic', fontFamily: 'inherit' }}>N/A</span> : formatTime(record.clock_in)}
@@ -789,13 +782,13 @@ export default function AttendancePage() {
                                         </td>
                                         <td>
                                             <div style={{ display: 'flex', gap: '4px' }}>
-                                                {!record.fromDevice && record.clock_in && !record.clock_out && isToday && (
-                                                    <button className="btn btn-secondary btn-sm" onClick={() => handleClockOut(record)} disabled={clockingOutId === record.id}
+                                                {saved?.clock_in && !record.clock_out && isToday && !locked(record) && (
+                                                    <button className="btn btn-secondary btn-sm" onClick={() => handleClockOut(saved)} disabled={clockingOutId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         {clockingOutId === record.id ? <div className="spinner" style={{ width: '12px', height: '12px' }} /> : 'Clock Out'}
                                                     </button>
                                                 )}
-                                                {isAdmin && saved && record.status !== 'leave' && (
+                                                {isAdmin && saved && record.status !== 'leave' && !locked(record) && (
                                                     <button className="btn btn-sm" onClick={() => openLeaveModal(saved)}
                                                         disabled={markingLeaveId === record.id}
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px', background: 'rgba(124,58,237,0.08)', color: '#7C3AED', border: '1px solid rgba(124,58,237,0.2)' }}>
@@ -815,7 +808,7 @@ export default function AttendancePage() {
                                                         ⭐ Points
                                                     </button>
                                                 )}
-                                                {isAdmin && saved && (
+                                                {isAdmin && saved && !locked(record) && (
                                                     <button className="btn btn-ghost btn-sm" onClick={() => openEditModal(record)} title="Edit record"
                                                         style={{ fontSize: '0.6875rem', padding: '3px 8px' }}>
                                                         ✏️ Edit

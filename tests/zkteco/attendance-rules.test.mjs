@@ -6,7 +6,8 @@ import ts from 'typescript'
 
 const source = readFileSync(new URL('../../src/lib/attendancePunches.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } })
-const { planDay } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const rules = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { planDay } = rules
 
 const plan = (duty, punches, extra = {}) => planDay({
     date: '2026-12-14', today: '2026-12-14', punches, punchedAfterMidnightNextDay: false, approvedLeave: false, salaryPaid: false, attendance: null, ...extra,
@@ -48,13 +49,14 @@ test('punches after midnight go to review on both days and are never used', () =
     assert.equal(plan(['06:00:00', '14:00:00'], ['04:30:00', '14:00:00']).action, 'create') // early starter
 })
 
-test('one punch or quick repeats are a check-in only', () => {
-    for (const punches of [['09:00:00'], ['09:00:00', '09:00:05', '09:29:59']]) {
+test('one punch is a check-in only; any later punch is the check-out', () => {
+    for (const punches of [['09:00:00'], ['09:00:00', '09:00:00']]) {
         const p = plan(DAY, punches)
         assert.deepEqual(result(p), ['create', 'present', '09:00:00', null])
         assert.match(p.reasons.join(), /only so far/)
     }
-    assert.equal(plan(DAY, ['09:00:00', '09:30:00']).proposed.clock_out, '09:30:00')
+    assert.equal(plan(DAY, ['09:00:00', '09:00:05']).proposed.clock_out, '09:00:05')
+    assert.equal(plan(DAY, ['09:00:00', '09:00:05', '09:29:59']).proposed.clock_out, '09:29:59')
     assert.match(plan(DAY, ['09:00:00'], { today: '2026-12-15' }).reasons.join(), /No check-out/)
     assert.equal(plan(NIGHT, ['23:50:00']).action, 'review') // forgotten check-in
     assert.equal(plan(DAY, ['17:00:00', '17:45:00']).action, 'review')
@@ -97,4 +99,33 @@ test('leave, paid salary, old days and people who left go to review', () => {
     assert.equal(act({ employee: { is_active: false, termination_date: '2026-12-14' } }), 'create')
     assert.equal(act({ employee: { joining_date: '2026-12-15' } }), 'review')
     assert.equal(plan(DAY, p, { employee: null }).action, 'review')
+})
+
+test('device writes: new day, automatic absent, its own record and a check-in made elsewhere', () => {
+    const { planDeviceWrite } = rules
+    const day = (punches, extra = {}) => ({
+        date: '2026-12-14', today: '2026-12-14', punches, punchedAfterMidnightNextDay: false, approvedLeave: false, salaryPaid: false, attendance: null,
+        employee: { is_active: true, joining_date: null, termination_date: null, duty_start: '09:00:00', duty_end: '18:00:00' }, ...extra,
+    })
+    const saved = (o = {}) => ({ status: 'present', clock_in: null, clock_out: null, clock_in_source: null, clock_out_source: null, edited: false, has_notes: false, ...o })
+    const w = (d, s) => planDeviceWrite(d, s)
+
+    assert.deepEqual(w(day(['09:02:00']), null).write, { kind: 'insert', status: 'present', clock_in: '09:02:00', clock_out: null })
+    assert.deepEqual(w(day(['09:40:00', '18:05:00']), saved({ status: 'absent' })).write, { kind: 'update', status: 'late', clock_in: '09:40:00', clock_out: '18:05:00' })
+    // its own record gets the check-out later
+    assert.deepEqual(w(day(['09:02:00', '18:05:00']), saved({ clock_in: '09:02:00', clock_in_source: 'device' })).write, { kind: 'update', clock_out: '18:05:00' })
+    assert.equal(w(day(['09:02:00']), saved({ clock_in: '09:02:00', clock_in_source: 'device' })).write, null) // nothing new
+    // website check-in 09:03: a punch before it (09:02) is not a check-out, any punch after it is
+    const web = saved({ clock_in: '09:03:00' })
+    assert.equal(w(day(['09:02:00']), web).write, null)
+    assert.deepEqual(w(day(['09:02:00', '09:10:00']), web).write, { kind: 'update', clock_out: '09:10:00' }) // any punch after the check-in
+    assert.deepEqual(w(day(['09:02:00', '17:30:00']), web).write, { kind: 'update', clock_out: '17:30:00' })
+    assert.deepEqual(w(day(['17:30:00']), saved({ clock_in: '13:00:00' })).write, { kind: 'update', clock_out: '17:30:00' }) // late check-in is fine
+    assert.equal(w(day(['17:30:00']), saved({ clock_in: '09:03:00', clock_out: '17:00:00' })).write, null) // their own check-out stays
+    // never written
+    assert.match(w(day(['09:02:00', '18:00:00']), saved({ status: 'leave' })).reason, /leave/)
+    assert.match(w(day(['09:02:00', '18:00:00']), saved({ clock_in: '09:30:00', edited: true })).reason, /admin/)
+    assert.match(w(day(['09:02:00', '18:00:00']), saved({ status: 'absent', has_notes: true })).reason, /person/)
+    assert.match(w(day(['09:02:00', '18:00:00'], { salaryPaid: true }), null).reason, /paid/)
+    assert.match(w(day(['09:02:00'], { approvedLeave: true }), null).reason, /leave/)
 })

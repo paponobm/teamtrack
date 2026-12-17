@@ -1,6 +1,7 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { backfillAbsences } from '@/lib/attendanceBackfill'
 import { NextResponse } from 'next/server'
+import { applyDevicePunchesQuietly, DEVICE_LOCKED, dhakaToday, isDeviceRecord } from '@/lib/zkteco/applyPunches'
 
 const EMPLOYEE_JOIN = `
     json_build_object(
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
     // Lazily create 'absent' rows for anyone who's now 2+ hours past their reporting time with
     // no attendance record for this date, so they actually show up in the list below.
     if (isAdmin) await backfillAbsences(db, date, date)
+    // Saves any device punches not in attendance yet (normally done as they arrive). Last 3 days only.
+    if (isAdmin && date <= dhakaToday()) await applyDevicePunchesQuietly(db, date, date)
 
     const conditions = ['a.date = $1']
     const params: unknown[] = [date]
@@ -102,6 +105,10 @@ export async function POST(request: Request) {
     const isSuperAdmin = auth.employee.roleLevel <= 2
     if (!isSuperAdmin && employee_id === auth.employee.id) {
         return NextResponse.json({ error: 'Admins cannot manually override their own attendance records' }, { status: 403 })
+    }
+
+    if (!isSuperAdmin && await isDeviceRecord(db, { employee_id, date })) {
+        return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
     }
 
     const markedStatus = status || 'present'

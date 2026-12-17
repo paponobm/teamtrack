@@ -65,7 +65,7 @@ export default function BiometricDevicesSettings() {
     const receiver = {
         off: { label: 'Off', text: 'The receiver is switched off, so no device can send punches to this server.' },
         no_secret: { label: 'Not ready', text: 'RAW mode is on, but ZK_PROXY_SECRET is missing or shorter than 32 characters. Punches are refused.' },
-        raw: { label: 'On (RAW)', text: 'Punches are stored and shown in Attendance → Device Punches. Attendance and payroll are not changed.' },
+        raw: { label: 'On (RAW)', text: 'Punches are saved to attendance, so reports and payroll count them. Device times can be changed only by a Super Admin.' },
     }[cfg.receiver]
 
     return (

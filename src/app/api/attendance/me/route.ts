@@ -1,5 +1,6 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
+import { applyDevicePunchesQuietly, dhakaToday } from '@/lib/zkteco/applyPunches'
 
 // GET /api/attendance/me - get today's attendance & breaks for the logged-in user
 export async function GET(request: Request) {
@@ -9,6 +10,9 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const date = searchParams.get('date') || new Date().toISOString().split('T')[0]
+
+    // Any fingerprint punch not saved yet (normally saved as it arrives) is saved first.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && date <= dhakaToday()) await applyDevicePunchesQuietly(db, date, date, [auth.employee.id])
 
     // 1. Get attendance record for today
     const { rows: [attendance] } = await db.query(
@@ -87,6 +91,10 @@ export async function POST(request: Request) {
         await db.query(`DELETE FROM leave_records WHERE employee_id = $1 AND leave_date = $2 AND status = 'approved'`, [auth.employee.id, date])
     } else if (action === 'clock_out') {
         if (!attendance) return NextResponse.json({ error: 'Must clock in first' }, { status: 400 })
+        // Checking out here after a device check-in works as usual; a check-out from the device stays.
+        if (attendance.clock_out_source) {
+            return NextResponse.json({ error: 'You already checked out on the fingerprint device.' }, { status: 403 })
+        }
         const { rows: [updAtt] } = await db.query(
             `UPDATE attendance SET clock_out = $1 WHERE id = $2 RETURNING *`,
             [now, attendance.id]

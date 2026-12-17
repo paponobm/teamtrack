@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { IconClock, IconCheckCircle, IconPlay, IconXCircle, IconCalendar, IconAlertCircle, IconUser } from '@/components/icons/Icons'
 import { useLanguage } from '@/lib/LanguageContext'
+import { useLiveRefresh } from '@/lib/useLiveRefresh'
 
 interface BreakRecord {
     id: string
@@ -16,6 +17,9 @@ interface SelfAttendanceData {
     clock_in: string | null
     clock_out: string | null
     status: string
+    /** 'device' when that time came from the fingerprint device. */
+    clock_in_source?: string | null
+    clock_out_source?: string | null
 }
 
 const item = {
@@ -59,6 +63,8 @@ export default function SelfAttendance() {
     }, [date])
 
     useEffect(() => { fetchData() }, [fetchData])
+    // A punch on the fingerprint device shows up here within a few seconds.
+    useLiveRefresh(() => { if (!actionLoading) fetchData() }, 5_000)
 
     const handleAction = async (action: 'clock_in' | 'clock_out' | 'start_break' | 'end_break') => {
         setActionLoading(true)
@@ -266,12 +272,14 @@ export default function SelfAttendance() {
                             <div style={{ fontSize: '1.5rem', fontWeight: 700, color: hasClockedIn ? 'var(--color-text-primary)' : '#2563EB' }}>
                                 {formatTimeOnly(record?.clock_in || null)}
                             </div>
+                            {record?.clock_in_source === 'device' && <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>Fingerprint device</div>}
                         </div>
                         <div style={{ textAlign: 'right' }}>
                             <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>Check Out</div>
                             <div style={{ fontSize: '1.5rem', fontWeight: 700, color: hasClockedOut ? 'var(--color-text-primary)' : '#DC2626' }}>
                                 {formatTimeOnly(record?.clock_out || null)}
                             </div>
+                            {record?.clock_out_source === 'device' && <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-tertiary)', marginTop: '2px' }}>Fingerprint device</div>}
                         </div>
                     </div>
 

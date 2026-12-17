@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { logAudit } from '@/lib/audit'
 import { isDeviceUserId } from '@/lib/zkteco/protocol'
+import { applyDevicePunchesQuietly, dhakaToday } from '@/lib/zkteco/applyPunches'
 
 // Links a device user number to an employee (Super Admin only). Writes only to biometric_user_map.
 
@@ -36,6 +37,8 @@ export async function POST(request: Request) {
     )
     await logAudit(auth.employee.id, 'Linked biometric user to employee', 'settings', mapping.id,
         { device: found.device, device_user_id: userId, employee: found.employee })
+    // Their punches from the last 3 days now count.
+    await applyDevicePunchesQuietly(auth.db, '2000-01-01', dhakaToday(), [body.employee_id])
     return NextResponse.json({ id: mapping.id })
 }
 

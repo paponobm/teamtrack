@@ -8,6 +8,9 @@ interface PunchDayRow {
     duty_start_time: string | null; duty_end_time: string | null
     approved_leave: boolean; salary_paid: boolean
     attendance_id: string | null; status: string | null; clock_in: string | null; clock_out: string | null; touched: boolean
+    /** An admin changed this record (Edit, Clock Out, breaks). Clocking in on the website leaves no entry. */
+    edited: boolean; has_notes: boolean
+    clock_in_source: string | null; clock_out_source: string | null
     restarted: boolean
 }
 
@@ -31,7 +34,9 @@ export async function loadPunchDays(client: PoolClient, from: string, to: string
             a.id AS attendance_id, a.status, ${local('a.clock_in')} AS clock_in, ${local('a.clock_out')} AS clock_out,
             (COALESCE(a.notes, '') <> ''
                 OR EXISTS (SELECT 1 FROM attendance_breaks b WHERE b.attendance_id = a.id)
-                OR EXISTS (SELECT 1 FROM audit_log g WHERE g.module = 'attendance' AND g.target_id = a.id)) AS touched
+                OR EXISTS (SELECT 1 FROM audit_log g WHERE g.module = 'attendance' AND g.target_id = a.id)) AS touched,
+            EXISTS (SELECT 1 FROM audit_log g WHERE g.module = 'attendance' AND g.action = 'update' AND g.target_id = a.id) AS edited,
+            COALESCE(a.notes, '') <> '' AS has_notes, a.clock_in_source, a.clock_out_source
          FROM (SELECT COALESCE(m.employee_id::text, p.device_id || ':' || p.device_user_id) AS person, m.employee_id,
                     to_char(p.punched_at AT TIME ZONE 'Asia/Dhaka', 'YYYY-MM-DD') AS date, MIN(p.device_user_id) AS user_id,
                     array_agg(to_char(p.punched_at AT TIME ZONE 'Asia/Dhaka', 'HH24:MI:SS') ORDER BY p.punched_at) AS times,
@@ -71,5 +76,12 @@ export async function loadPunchDays(client: PoolClient, from: string, to: string
             salaryPaid: r.salary_paid,
             attendance: r.attendance_id ? { status: r.status, clock_in: r.clock_in, clock_out: r.clock_out, touched: r.touched } : null,
         } satisfies Parameters<typeof planDay>[0],
+        saved: r.attendance_id ? {
+            status: r.status,
+            clock_in: r.clock_in?.startsWith(r.date) ? r.clock_in.slice(11, 19) : null,
+            clock_out: r.clock_out?.startsWith(r.date) ? r.clock_out.slice(11, 19) : null,
+            clock_in_source: r.clock_in_source, clock_out_source: r.clock_out_source,
+            edited: r.edited, has_notes: r.has_notes,
+        } : null,
     }))
 }

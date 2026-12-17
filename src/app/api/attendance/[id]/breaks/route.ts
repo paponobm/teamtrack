@@ -1,5 +1,6 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
+import { DEVICE_LOCKED, isDeviceRecord } from '@/lib/zkteco/applyPunches'
 
 // GET /api/attendance/[id]/breaks - list breaks for an attendance record (admin only)
 export async function GET(
@@ -27,6 +28,7 @@ export async function POST(
     const db = auth.db
 
     const { id } = await params
+    if (auth.employee.roleLevel > 2 && await isDeviceRecord(db, { id })) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
     const body = await request.json().catch(() => ({}))
     const start_time = body.start_time || new Date().toISOString()
     const end_time = body.end_time || null

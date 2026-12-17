@@ -25,7 +25,7 @@ const get = (who, month = DATE.slice(0, 7)) => fetch(`${BASE}/api/biometric/atte
 
 before(async () => {
     await db.query('TRUNCATE biometric_devices CASCADE')
-    for (const [key, level] of [['admin', 3], ['member', 5], ['super', 2]]) {
+    for (const [key, level] of [['admin', 3], ['member', 5]]) {
         const { rows: [role] } = await db.query(`INSERT INTO roles (name, level) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET level = EXCLUDED.level RETURNING id`, [`zktest-${key}`, level])
         const { rows: [user] } = await db.query(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') ON CONFLICT (email) DO UPDATE SET password_hash = 'x' RETURNING id`, [`${key}@zktest.invalid`])
         await db.query('DELETE FROM employees WHERE user_id = $1', [user.id])
@@ -59,9 +59,6 @@ before(async () => {
     await db.query(`INSERT INTO attendance (employee_id, date, status) VALUES ($1, $2, 'absent')`, [people[2], DATE])
     await db.query(`INSERT INTO leave_records (employee_id, leave_date, status) VALUES ($1, $2, 'approved')`, [people[3], DATE])
     await db.query(`INSERT INTO attendance (employee_id, date, status, clock_in, clock_out) VALUES ($1, $2, 'present', $3, $4)`, [people[4], DATE, `${DATE} 09:00:00+06:00`, `${DATE} 17:00:00+06:00`])
-    // Only a check-out was entered by hand on an absent day
-    await add('12', '09:00', '17:00', ['09:40:00'])
-    await db.query(`INSERT INTO attendance (employee_id, date, status, clock_out) VALUES ($1, $2, 'absent', $3)`, [people[12], DATE, `${DATE} 17:35:00+06:00`])
     baseline = await everything()
 })
 after(async () => {
@@ -97,47 +94,3 @@ test('shows what would happen to each day', async () => {
     assert.equal(counts.create + counts.update + counts.skip + counts.review, days.length)
 })
 
-test('daily list: check-in and check-out per person, also when the salary is paid', async () => {
-    const daily = (who, date = DATE) => fetch(`${BASE}/api/biometric/daily?date=${date}`, { headers: who ? { cookie: cookies[who] } : {} })
-    assert.equal((await daily(null)).status, 401)
-    assert.equal((await daily('member')).status, 403)
-    assert.equal((await daily('admin', '2026-02-30')).status, 400)
-    const res = await daily('admin')
-    assert.equal(res.status, 200)
-    const { shown, notShown } = await res.json()
-    const of = n => shown.find(s => s.employee_id === people[n])
-    const at = t => `${DATE}T${t}+06:00`
-    assert.deepEqual([of('1').status, of('1').clock_in, of('1').clock_out, of('1').employee.name], ['present', at('09:05:00'), at('23:50:30'), 'Person 1'])
-    assert.deepEqual([of('2').status, of('2').clock_in, of('2').clock_out], ['late', at('10:20:00'), at('20:00:00')]) // was an automatic absent
-    assert.deepEqual([of('12').status, of('12').clock_in], ['late', at('09:40:00')]) // manual check-out, device check-in
-    assert.equal(of('7').status, 'present') // salary already paid
-    for (const n of ['3', '4', '5', '6', '11']) assert.equal(of(n), undefined, `person ${n} keeps what attendance says`)
-    const reason = name => notShown.find(x => x.name === name)?.reason
-    assert.match(reason('Person 3'), /On leave/)
-    assert.match(reason('Person 5'), /No duty schedule/)
-    assert.match(reason('Device user 99'), /not linked/)
-    assert.equal(reason('Person 4'), undefined) // attendance already matches
-})
-
-test('deleting a record starts the day again: the next punches are check-in and check-out', async () => {
-    const day = async () => {
-        const { shown, notShown } = await (await fetch(`${BASE}/api/biometric/daily?date=${DATE}`, { headers: { cookie: cookies.admin } })).json()
-        return { row: shown.find(s => s.employee_id === people[1]), other: shown.find(s => s.employee_id === people[2]), notShown: notShown.find(n => n.name === 'Person 1') }
-    }
-    const punch = time => db.query(`INSERT INTO biometric_punches (device_id, device_user_id, punched_at, raw_line) SELECT device_id, '1', $1, 'again' FROM biometric_user_map WHERE employee_id = $2`, [`${DATE} ${time}+06:00`, people[1]])
-    const before = await day()
-    assert.ok(before.row)
-    const { rows: [{ id }] } = await db.query(`INSERT INTO attendance (employee_id, date, status) VALUES ($1, $2, 'absent') RETURNING id`, [people[1], DATE])
-    try {
-        assert.equal((await fetch(`${BASE}/api/attendance/${id}`, { method: 'DELETE', headers: { cookie: cookies.super } })).status, 200)
-        assert.deepEqual(await day(), { ...before, row: undefined }) // old punches gone, other people unchanged
-        await punch('21:00:00') // nearer to duty end, still the check-in after a delete
-        assert.deepEqual([(await day()).row.clock_in, (await day()).row.clock_out], [`${DATE}T21:00:00+06:00`, null])
-        await punch('21:45:00')
-        assert.deepEqual([(await day()).row.clock_in, (await day()).row.clock_out], [`${DATE}T21:00:00+06:00`, `${DATE}T21:45:00+06:00`])
-        assert.equal((await db.query(`SELECT count(*)::int AS n FROM biometric_punches WHERE device_user_id = '1'`)).rows[0].n, 4) // nothing is erased
-    } finally {
-        await db.query(`DELETE FROM biometric_punches WHERE raw_line = 'again'`)
-        await db.query('DELETE FROM audit_log WHERE target_id = $1', [id])
-    }
-})

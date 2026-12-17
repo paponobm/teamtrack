@@ -1,5 +1,6 @@
 import { requireAuth, isAuthed } from '@/lib/auth'
 import { NextResponse } from 'next/server'
+import { DEVICE_LOCKED, isDeviceRecord } from '@/lib/zkteco/applyPunches'
 
 // PATCH /api/attendance/[id] - update attendance record (clock out, status change, notes). Admin only.
 export async function PATCH(
@@ -12,6 +13,7 @@ export async function PATCH(
 
     const { id } = await params
     const body = await request.json()
+    if (auth.employee.roleLevel > 2 && await isDeviceRecord(db, { id })) return NextResponse.json({ error: DEVICE_LOCKED }, { status: 403 })
 
     // Get old record for logging
     const { rows: [oldRecord] } = await db.query(
@@ -24,6 +26,9 @@ export async function PATCH(
     if (body.clock_in !== undefined) updateFields.clock_in = body.clock_in
     if (body.status !== undefined) updateFields.status = body.status
     if (body.notes !== undefined) updateFields.notes = body.notes
+    // A Super Admin changing a device time makes it a manual time; the device then leaves this record alone.
+    if (body.clock_in !== undefined) updateFields.clock_in_source = null
+    if (body.clock_out !== undefined) updateFields.clock_out_source = null
 
     const keys = Object.keys(updateFields)
     const setClauses = keys.map((k, i) => `"${k}" = $${i + 2}`)

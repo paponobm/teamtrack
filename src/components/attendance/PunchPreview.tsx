@@ -47,7 +47,7 @@ function Result({ r, empty }: { r: { status: string | null; clock_in: string | n
     )
 }
 
-export default function PunchPreview({ month, search }: { month: string; search: string }) {
+export default function PunchPreview({ month, date, search }: { month: string; date?: string; search: string }) {
     const [data, setData] = useState<Data | null>(null)
     const [error, setError] = useState<{ month: string; text: string } | null>(null)
     const [only, setOnly] = useState<Action | null>(null)
@@ -66,7 +66,11 @@ export default function PunchPreview({ month, search }: { month: string; search:
     if (data?.month !== month) return <div className="card" style={{ padding: '16px 24px' }}>{[1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: '16px', margin: '16px 0' }} />)}</div>
 
     const q = search.trim().toLowerCase()
-    const days = data.days.filter(d => (!only || d.action === only)
+    // Only the chosen day, when one is given.
+    const dayRows = data.days.filter(d => !date || d.date === date)
+    const counts = { create: 0, update: 0, skip: 0, review: 0 } as Record<Action, number>
+    for (const d of dayRows) counts[d.action]++
+    const days = dayRows.filter(d => (!only || d.action === only)
         && (!q || [d.employee?.name, d.employee?.code, !d.employee && `user id ${d.device_user_id}`].some(v => v && v.toLowerCase().includes(q))))
 
     return (
@@ -76,7 +80,7 @@ export default function PunchPreview({ month, search }: { month: string; search:
                     <button key={a.key} type="button" aria-pressed={only === a.key} onClick={() => setOnly(only === a.key ? null : a.key)} className="card"
                         style={{ padding: '12px 16px', textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit', borderColor: only === a.key ? a.color : undefined }}>
                         <div style={{ fontSize: '0.8125rem', fontWeight: 600, color: a.text }}>{a.label}</div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: 700 }}>{data.counts[a.key]}</div>
+                        <div style={{ fontSize: '1.5rem', fontWeight: 700 }}>{counts[a.key]}</div>
                         <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>{a.hint}</div>
                     </button>
                 ))}
@@ -84,7 +88,7 @@ export default function PunchPreview({ month, search }: { month: string; search:
 
             {days.length === 0 ? (
                 <div className="card" style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--color-text-tertiary)', fontSize: '0.875rem' }}>
-                    {data.days.length ? 'Nothing matches your search or filter.' : 'No punches are saved for this month.'}
+                    {dayRows.length ? 'Nothing matches your search or filter.' : `No punches are saved for this ${date ? 'day' : 'month'}.`}
                 </div>
             ) : (
                 <div className="table-container">
