@@ -132,6 +132,15 @@ test('after a Super Admin deletes the record, the next punch starts the day agai
     assert.deepEqual(short(await row('M')).slice(0, 4), ['late', '13:00:00', null, 'device'])
 })
 
+test('Mark Attendance by a Super Admin on a device day is kept', async () => {
+    await upload([[id('G'), '09:10:00']])
+    assert.deepEqual(short(await row('G')), ['present', '09:10:00', null, 'device', null])
+    assert.equal((await api('wsuper', '/api/attendance', 'POST', { employee_id: people.G, date: TODAY, status: 'absent', notes: 'Sent home' })).status, 201)
+    await api('wadmin', `/api/attendance?date=${TODAY}`) // a page load saves pending punches
+    await upload([[id('G'), '17:00:00']])
+    assert.deepEqual(short(await row('G')), ['absent', null, null, null, null])
+})
+
 test('the punch list shows one day', async () => {
     const res = await api('wadmin', `/api/biometric/punches?date=${TODAY}`)
     assert.equal(res.status, 200)

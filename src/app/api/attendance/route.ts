@@ -118,7 +118,8 @@ export async function POST(request: Request) {
             INSERT INTO attendance (employee_id, date, clock_in, status, notes)
             VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (employee_id, date) DO UPDATE SET
-                clock_in = EXCLUDED.clock_in, status = EXCLUDED.status, notes = EXCLUDED.notes
+                clock_in = EXCLUDED.clock_in, status = EXCLUDED.status, notes = EXCLUDED.notes,
+                clock_in_source = NULL, clock_out_source = NULL
             RETURNING *
          )
          SELECT a.*, ${EMPLOYEE_JOIN}

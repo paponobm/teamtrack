@@ -26,6 +26,9 @@ export default function AttendanceModal({ onClose, onSave, date, existingEmploye
     const [status, setStatus] = useState('present')
     const [clockIn, setClockIn] = useState('')
     const [notes, setNotes] = useState('')
+    const [error, setError] = useState('')
+    // The attendance list refreshes every few seconds; load employees only when the set of marked people changes.
+    const existingKey = existingEmployeeIds.join(',')
 
     useEffect(() => {
         const fetchEmployees = async () => {
@@ -33,22 +36,25 @@ export default function AttendanceModal({ onClose, onSave, date, existingEmploye
             const data = await res.json()
             if (Array.isArray(data)) {
                 // Filter out employees who already have attendance today
+                const existing = existingKey ? existingKey.split(',') : []
                 const available = data.filter(
-                    (emp: Employee) => !existingEmployeeIds.includes(emp.id)
+                    (emp: Employee) => !existing.includes(emp.id)
                 )
                 setEmployees(available)
-                if (available.length > 0) setEmployeeId(available[0].id)
+                // Keep the employee already chosen; pick the first one only when there is no valid choice
+                setEmployeeId(current => available.some((emp: Employee) => emp.id === current) ? current : (available[0]?.id ?? ''))
             }
             setLoading(false)
         }
         fetchEmployees()
-    }, [existingEmployeeIds])
+    }, [existingKey])
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
         if (!employeeId) return
 
         setSaving(true)
+        setError('')
 
         const body: Record<string, unknown> = {
             employee_id: employeeId,
@@ -72,6 +78,9 @@ export default function AttendanceModal({ onClose, onSave, date, existingEmploye
 
         if (res.ok) {
             onSave()
+        } else {
+            const data = await res.json().catch(() => null)
+            setError(data?.error || 'Could not mark attendance. Please try again.')
         }
     }
 
@@ -171,6 +180,8 @@ export default function AttendanceModal({ onClose, onSave, date, existingEmploye
                                     id="attendance-notes"
                                 />
                             </div>
+
+                            {error && <p style={{ margin: 0, fontSize: '13px', color: 'var(--color-error)' }}>{error}</p>}
                         </div>
 
                         <div className="modal-footer">
